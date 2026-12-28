@@ -123,7 +123,7 @@ pub fn get<R: MemReader>(
 /// Read `property` — possibly a dot-separated instance-reference chain such
 /// as `Character.Head.Position` — on the instance at `addr` (dot-path
 /// `path`, echoed verbatim into the §5.2 output).
-fn read_property<R: MemReader>(
+pub(crate) fn read_property<R: MemReader>(
     mem: &R,
     offsets: &Offsets,
     path: &str,
@@ -162,7 +162,10 @@ fn read_property<R: MemReader>(
             return Err(missing());
         };
         // Only instance references can be descended into.
-        if !matches!(value_spec(&class, head), Some(ValueSpec::InstanceRef)) {
+        if !matches!(
+            value_spec(effective_class, head),
+            Some(ValueSpec::InstanceRef)
+        ) {
             return Err(missing());
         }
         let Some(slot) = resolve_address(mem, offsets, addr, effective_class, prop_offset, 0)?
@@ -218,7 +221,7 @@ fn read_property<R: MemReader>(
     let Some((effective_class, prop_offset)) = resolve_property(offsets, &class, property) else {
         return Ok(GetResult::unsupported(&class, property));
     };
-    let Some(spec) = value_spec(&class, property) else {
+    let Some(spec) = value_spec(effective_class, property) else {
         return Ok(GetResult::unsupported(&class, property));
     };
 
@@ -251,13 +254,49 @@ const BASE_PART_SUBCLASSES: &[&str] = &[
     "TrussPart",
     "UnionOperation",
     "Cylinder",
+    "Seat",
     "VehicleSeat",
     "SpawnLocation",
 ];
 
-/// Resolve `(class, property)` to an offset: exact class hit first, then the
-/// BasePart hierarchy. Returns the class the offsets belong to (needed for
-/// via-anchor lookups on subclasses).
+/// Concrete `GuiObject` subclasses that inherit `GuiObject` and `GuiBase2D`
+/// properties (`Visible`, `Active`, `AbsolutePosition`, `AbsoluteSize`, ...).
+const GUI_OBJECT_SUBCLASSES: &[&str] = &[
+    "Frame",
+    "TextButton",
+    "ImageButton",
+    "TextLabel",
+    "ImageLabel",
+    "ScrollingFrame",
+    "TextBox",
+    "ViewportFrame",
+    "CanvasGroup",
+    "VideoFrame",
+];
+
+/// Classes that inherit `GuiBase2D` properties (`AbsolutePosition`,
+/// `AbsoluteSize`, `AbsoluteRotation`).
+const GUI_BASE_2D_SUBCLASSES: &[&str] = &[
+    "Frame",
+    "TextButton",
+    "ImageButton",
+    "TextLabel",
+    "ImageLabel",
+    "ScrollingFrame",
+    "TextBox",
+    "ViewportFrame",
+    "CanvasGroup",
+    "VideoFrame",
+    "ScreenGui",
+    "BillboardGui",
+    "SurfaceGui",
+    "GuiObject",
+    "GuiBase2D",
+];
+
+/// Resolve `(class, property)` to an offset: exact class hit first, then
+/// `BasePart`, `GuiObject`, or `GuiBase2D` base classes. Returns the class the
+/// offsets belong to (needed for via-anchor lookups on subclasses).
 fn resolve_property<'a>(
     offsets: &'a Offsets,
     class: &'a str,
@@ -269,6 +308,16 @@ fn resolve_property<'a>(
     if BASE_PART_SUBCLASSES.contains(&class) {
         if let Some(prop) = offsets.property("BasePart", property) {
             return Some(("BasePart", prop));
+        }
+    }
+    if GUI_OBJECT_SUBCLASSES.contains(&class) {
+        if let Some(prop) = offsets.property("GuiObject", property) {
+            return Some(("GuiObject", prop));
+        }
+    }
+    if GUI_BASE_2D_SUBCLASSES.contains(&class) {
+        if let Some(prop) = offsets.property("GuiBase2D", property) {
+            return Some(("GuiBase2D", prop));
         }
     }
     None
@@ -295,8 +344,8 @@ fn child_named<R: MemReader>(
 enum ValueSpec {
     Float32,
     Float64,
-    Int32,
     Int64,
+    UInt64,
     /// u8 flag (`!= 0` → true).
     BoolByte,
     /// `BasePart.Anchored`: u64 flag word, bit 5 inverted (verified layout).
@@ -305,6 +354,7 @@ enum ValueSpec {
     Color3U8,
     /// 3×f32 color, used as-is (`Lighting.Ambient` & co, `Color3Value`).
     Color3F32,
+    Vector2F32,
     Vector3F32,
     CFrame,
     /// CFrame shape with the position zeroed (`BasePart.Rotation`).
@@ -322,9 +372,10 @@ impl ValueSpec {
         match self {
             ValueSpec::Float32 | ValueSpec::FieldOfView => "float",
             ValueSpec::Float64 => "number",
-            ValueSpec::Int32 | ValueSpec::Int64 => "int",
+            ValueSpec::Int64 | ValueSpec::UInt64 => "int",
             ValueSpec::BoolByte | ValueSpec::AnchoredBit => "bool",
             ValueSpec::Color3U8 | ValueSpec::Color3F32 => "Color3",
+            ValueSpec::Vector2F32 => "Vector2",
             ValueSpec::Vector3F32 => "Vector3",
             ValueSpec::CFrame | ValueSpec::CFrameRotationOnly => "CFrame",
             ValueSpec::Material => "Material",
@@ -335,41 +386,75 @@ impl ValueSpec {
     }
 }
 
-/// Type table: `(class, property)` → byte layout. Keyed by property name
-/// except `Value`, whose layout depends on the ValueBase subclass.
+/// Type table: `(canonical_class, property)` → byte layout. Scoped by class
+/// so unrelated classes sharing a property name (e.g. `BillboardGui.Size`,
+/// `Beam.Transparency`, `Atmosphere.Color`) report `supported: false` instead
+/// of decoding garbage.
 fn value_spec(class: &str, property: &str) -> Option<ValueSpec> {
-    if property == "Value" {
-        return Some(match class {
-            "StringValue" => ValueSpec::StringSso,
-            "NumberValue" => ValueSpec::Float64,
-            "BoolValue" => ValueSpec::BoolByte,
-            "IntValue" => ValueSpec::Int32,
-            "Vector3Value" => ValueSpec::Vector3F32,
-            "Color3Value" => ValueSpec::Color3F32,
-            "CFrameValue" => ValueSpec::CFrame,
-            "ObjectValue" => ValueSpec::InstanceRef,
-            _ => return None,
-        });
-    }
-    Some(match property {
-        "CFrame" => ValueSpec::CFrame,
-        "Position" => ValueSpec::Vector3F32,
-        "Rotation" => ValueSpec::CFrameRotationOnly,
-        "Size" => ValueSpec::Vector3F32,
-        "Color" => ValueSpec::Color3U8,
-        "Transparency" => ValueSpec::Float32,
-        "Anchored" => ValueSpec::AnchoredBit,
-        "Material" => ValueSpec::Material,
-        "Health" | "MaxHealth" | "WalkSpeed" | "JumpPower" => ValueSpec::Float32,
-        "UserId" => ValueSpec::Int64,
-        "Neutral" => ValueSpec::BoolByte,
-        "Team" | "Character" | "CurrentCamera" => ValueSpec::InstanceRef,
-        "FallenPartsDestroyHeight" => ValueSpec::Float32,
-        "DistributedGameTime" => ValueSpec::Float64,
-        "Ambient" | "OutdoorAmbient" => ValueSpec::Color3F32,
-        "Brightness" => ValueSpec::Float32,
-        "FieldOfView" => ValueSpec::FieldOfView,
-        "CameraType" => ValueSpec::CameraType,
+    let canonical = if BASE_PART_SUBCLASSES.contains(&class) {
+        "BasePart"
+    } else {
+        class
+    };
+    Some(match (canonical, property) {
+        // ValueBase subclasses
+        ("StringValue", "Value") => ValueSpec::StringSso,
+        ("NumberValue", "Value") => ValueSpec::Float64,
+        ("BoolValue", "Value") => ValueSpec::BoolByte,
+        ("IntValue", "Value") => ValueSpec::Int64,
+        ("Vector3Value", "Value") => ValueSpec::Vector3F32,
+        ("Color3Value", "Value") => ValueSpec::Color3F32,
+        ("CFrameValue", "Value") => ValueSpec::CFrame,
+        ("ObjectValue", "Value") => ValueSpec::InstanceRef,
+        // BasePart (and subclasses via `canonical`)
+        ("BasePart", "CFrame") => ValueSpec::CFrame,
+        ("BasePart", "Position") => ValueSpec::Vector3F32,
+        ("BasePart", "Rotation") => ValueSpec::CFrameRotationOnly,
+        ("BasePart", "Size") => ValueSpec::Vector3F32,
+        ("BasePart", "Color") => ValueSpec::Color3U8,
+        ("BasePart", "Transparency") => ValueSpec::Float32,
+        ("BasePart", "Anchored") => ValueSpec::AnchoredBit,
+        ("BasePart", "Material") => ValueSpec::Material,
+        // Humanoid
+        ("Humanoid", "Health" | "MaxHealth" | "WalkSpeed" | "JumpPower") => ValueSpec::Float32,
+        // Player / Players
+        ("Player", "UserId") => ValueSpec::UInt64,
+        ("Player", "Neutral") => ValueSpec::BoolByte,
+        ("Player", "Team" | "Character") => ValueSpec::InstanceRef,
+        ("Players", "LocalPlayer") => ValueSpec::InstanceRef,
+        // Workspace
+        ("Workspace", "CurrentCamera") => ValueSpec::InstanceRef,
+        ("Workspace", "FallenPartsDestroyHeight") => ValueSpec::Float32,
+        ("Workspace", "DistributedGameTime") => ValueSpec::Float64,
+        // Lighting
+        ("Lighting", "Ambient" | "OutdoorAmbient") => ValueSpec::Color3F32,
+        ("Lighting", "Brightness") => ValueSpec::Float32,
+        // Camera
+        ("Camera", "CFrame") => ValueSpec::CFrame,
+        ("Camera", "Position") => ValueSpec::Vector3F32,
+        ("Camera", "Rotation") => ValueSpec::CFrameRotationOnly,
+        ("Camera", "FieldOfView") => ValueSpec::FieldOfView,
+        ("Camera", "CameraType") => ValueSpec::CameraType,
+        // GuiBase2D / GuiObject / Text* / GuiService
+        ("GuiBase2D", "AbsolutePosition" | "AbsoluteSize") => ValueSpec::Vector2F32,
+        ("GuiBase2D", "AbsoluteRotation") => ValueSpec::Float32,
+        ("GuiObject", "Visible" | "Active" | "Interactable") => ValueSpec::BoolByte,
+        ("GuiObject", "BackgroundTransparency") => ValueSpec::Float32,
+        ("TextButton" | "TextLabel", "Text" | "ContentText") => ValueSpec::StringSso,
+        ("TextBox", "ContentText") => ValueSpec::StringSso,
+        ("GuiService", "CoreUISafeAreaInsetTopLeft" | "CoreUISafeAreaInsetBottomRight") => {
+            ValueSpec::Vector2F32
+        }
+        (cls, "AbsolutePosition" | "AbsoluteSize") if GUI_BASE_2D_SUBCLASSES.contains(&cls) => {
+            ValueSpec::Vector2F32
+        }
+        (cls, "AbsoluteRotation") if GUI_BASE_2D_SUBCLASSES.contains(&cls) => ValueSpec::Float32,
+        (cls, "Visible" | "Active" | "Interactable") if GUI_OBJECT_SUBCLASSES.contains(&cls) => {
+            ValueSpec::BoolByte
+        }
+        (cls, "BackgroundTransparency") if GUI_OBJECT_SUBCLASSES.contains(&cls) => {
+            ValueSpec::Float32
+        }
         _ => return None,
     })
 }
@@ -443,19 +528,23 @@ fn read_value<R: MemReader>(
     Ok(match spec {
         ValueSpec::Float32 => Value::from(f32_at(mem, addr)? as f64),
         ValueSpec::Float64 => Value::from(f64_at(mem, addr)?),
-        ValueSpec::Int32 => Value::from(i32_at(mem, addr)?),
-        ValueSpec::Int64 => Value::from(mem.read_u64(addr)?),
+        ValueSpec::Int64 => Value::from(i64_at(mem, addr)?),
+        ValueSpec::UInt64 => Value::from(mem.read_u64(addr)?),
         ValueSpec::BoolByte => Value::Bool(u8_at(mem, addr)? != 0),
         ValueSpec::AnchoredBit => Value::Bool((mem.read_u64(addr)? & 0x20) == 0),
         ValueSpec::Color3U8 => {
-            let bytes = bytes_at(mem, addr, 3)?;
+            let bytes = read_array::<3, _>(mem, addr)?;
             color3_json(bytes[0], bytes[1], bytes[2])
         }
-        ValueSpec::Color3F32 => color3_json_f32(
-            f32_at(mem, addr)?,
-            f32_at(mem, addr + 4)?,
-            f32_at(mem, addr + 8)?,
-        ),
+        ValueSpec::Color3F32 => {
+            let bytes = read_array::<12, _>(mem, addr)?;
+            color3_json_f32(
+                f32_from_slice(&bytes, 0),
+                f32_from_slice(&bytes, 4),
+                f32_from_slice(&bytes, 8),
+            )
+        }
+        ValueSpec::Vector2F32 => vector2_json(mem, addr)?,
         ValueSpec::Vector3F32 => vector3_json(mem, addr)?,
         ValueSpec::CFrame => cframe_json(mem, addr, false)?,
         ValueSpec::CFrameRotationOnly => cframe_json(mem, addr, true)?,
@@ -491,27 +580,46 @@ fn color3_json_f32(r: f32, g: f32, b: f32) -> Value {
     })
 }
 
-fn vector3_json<R: MemReader>(mem: &R, addr: u64) -> Result<Value> {
+fn f32_from_slice(buf: &[u8], offset: usize) -> f32 {
+    f32::from_le_bytes(buf[offset..offset + 4].try_into().expect("4-byte slice"))
+}
+
+fn vector2_json<R: MemReader>(mem: &R, addr: u64) -> Result<Value> {
+    let buf = read_array::<8, _>(mem, addr)?;
     Ok(json!({
-        "x": f64::from(f32_at(mem, addr)?),
-        "y": f64::from(f32_at(mem, addr + 4)?),
-        "z": f64::from(f32_at(mem, addr + 8)?),
+        "x": f64::from(f32_from_slice(&buf, 0)),
+        "y": f64::from(f32_from_slice(&buf, 4)),
+    }))
+}
+
+fn vector3_json<R: MemReader>(mem: &R, addr: u64) -> Result<Value> {
+    let buf = read_array::<12, _>(mem, addr)?;
+    Ok(json!({
+        "x": f64::from(f32_from_slice(&buf, 0)),
+        "y": f64::from(f32_from_slice(&buf, 4)),
+        "z": f64::from(f32_from_slice(&buf, 8)),
     }))
 }
 
 /// CFrame layout (verified live 2026-12-28): 36 bytes of rotation (9×f32,
 /// memory order — row/col convention settles at M2 projection) followed by
-/// position 3×f32 at `+0x24`. `rotation_only` zeroes the position
+/// position 3×f32 at `+0x24`. Read in a single syscall to avoid torn reads
+/// on moving cameras/parts. `rotation_only` zeroes the position
 /// (`BasePart.Rotation` semantics).
 fn cframe_json<R: MemReader>(mem: &R, addr: u64, rotation_only: bool) -> Result<Value> {
-    let mut m = [0f32; 9];
-    for (i, slot) in m.iter_mut().enumerate() {
-        *slot = f32_at(mem, addr + u64::try_from(i).unwrap_or(0) * 4)?;
-    }
-    let position = if rotation_only {
-        json!({ "x": 0.0, "y": 0.0, "z": 0.0 })
+    let (m, position) = if rotation_only {
+        let buf = read_array::<36, _>(mem, addr)?;
+        let m = std::array::from_fn::<f32, 9, _>(|i| f32_from_slice(&buf, i * 4));
+        (m, json!({ "x": 0.0, "y": 0.0, "z": 0.0 }))
     } else {
-        vector3_json(mem, addr + 0x24)?
+        let buf = read_array::<48, _>(mem, addr)?;
+        let m = std::array::from_fn::<f32, 9, _>(|i| f32_from_slice(&buf, i * 4));
+        let pos = json!({
+            "x": f64::from(f32_from_slice(&buf, 36)),
+            "y": f64::from(f32_from_slice(&buf, 40)),
+            "z": f64::from(f32_from_slice(&buf, 44)),
+        });
+        (m, pos)
     };
     Ok(json!({
         "position": position,
@@ -636,41 +744,34 @@ fn resolve_address<R: MemReader>(
 
 // ---- byte reads (built on MemReader::read_bytes; no unsafe outside memory/) ----
 
-fn bytes_at<R: MemReader>(mem: &R, addr: u64, len: usize) -> Result<Vec<u8>> {
-    let mut buf = vec![0u8; len];
+fn read_array<const N: usize, R: MemReader>(mem: &R, addr: u64) -> Result<[u8; N]> {
+    let mut buf = [0u8; N];
     mem.read_bytes(addr, &mut buf)?;
     Ok(buf)
 }
 
 fn u8_at<R: MemReader>(mem: &R, addr: u64) -> Result<u8> {
-    Ok(bytes_at(mem, addr, 1)?[0])
+    Ok(read_array::<1, _>(mem, addr)?[0])
 }
 
 fn u16_at<R: MemReader>(mem: &R, addr: u64) -> Result<u16> {
-    let buf = bytes_at(mem, addr, 2)?;
-    Ok(u16::from_le_bytes([buf[0], buf[1]]))
+    Ok(u16::from_le_bytes(read_array::<2, _>(mem, addr)?))
 }
 
 fn u32_at<R: MemReader>(mem: &R, addr: u64) -> Result<u32> {
-    let buf = bytes_at(mem, addr, 4)?;
-    Ok(u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]))
+    Ok(u32::from_le_bytes(read_array::<4, _>(mem, addr)?))
 }
 
-fn i32_at<R: MemReader>(mem: &R, addr: u64) -> Result<i32> {
-    let buf = bytes_at(mem, addr, 4)?;
-    Ok(i32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]))
+fn i64_at<R: MemReader>(mem: &R, addr: u64) -> Result<i64> {
+    Ok(i64::from_le_bytes(read_array::<8, _>(mem, addr)?))
 }
 
 fn f32_at<R: MemReader>(mem: &R, addr: u64) -> Result<f32> {
-    let buf = bytes_at(mem, addr, 4)?;
-    Ok(f32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]))
+    Ok(f32::from_le_bytes(read_array::<4, _>(mem, addr)?))
 }
 
 fn f64_at<R: MemReader>(mem: &R, addr: u64) -> Result<f64> {
-    let buf = bytes_at(mem, addr, 8)?;
-    let mut array = [0u8; 8];
-    array.copy_from_slice(&buf);
-    Ok(f64::from_le_bytes(array))
+    Ok(f64::from_le_bytes(read_array::<8, _>(mem, addr)?))
 }
 
 #[cfg(test)]
@@ -715,7 +816,7 @@ mod tests {
         fn set_u64(&mut self, addr: u64, v: u64) {
             self.put(addr, &v.to_le_bytes());
         }
-        fn set_i32(&mut self, addr: u64, v: i32) {
+        fn set_i64(&mut self, addr: u64, v: i64) {
             self.put(addr, &v.to_le_bytes());
         }
         fn set_f32(&mut self, addr: u64, v: f32) {
@@ -754,33 +855,6 @@ mod tests {
             }
             buf.copy_from_slice(self.bytes(addr, buf.len())?);
             Ok(())
-        }
-
-        fn read_u64(&self, addr: u64) -> Result<u64> {
-            let bytes = self.bytes(addr, 8)?;
-            let mut array = [0u8; 8];
-            array.copy_from_slice(bytes);
-            Ok(u64::from_le_bytes(array))
-        }
-
-        fn read_string(&self, addr: u64) -> Result<String> {
-            if addr < MIN_VALID_PTR {
-                return Ok(String::new());
-            }
-            let length = self.read_u64(addr + 0x10)?;
-            if length == 0 {
-                return Ok(String::new());
-            }
-            if length > 0x100 {
-                return Err(Error::ReadFailed { addr });
-            }
-            if length < 0x10 {
-                let bytes = self.bytes(addr, length as usize)?;
-                return Ok(String::from_utf8_lossy(bytes).into_owned());
-            }
-            let heap = self.read_u64(addr)?;
-            let bytes = self.bytes(heap, length as usize)?;
-            Ok(String::from_utf8_lossy(bytes).into_owned())
         }
     }
 
@@ -1251,7 +1325,7 @@ mod tests {
     fn value_spec_table_matches_class() {
         assert!(matches!(
             value_spec("IntValue", "Value"),
-            Some(ValueSpec::Int32)
+            Some(ValueSpec::Int64)
         ));
         assert!(matches!(
             value_spec("NumberValue", "Value"),
@@ -1277,12 +1351,110 @@ mod tests {
             value_spec("ObjectValue", "Value"),
             Some(ValueSpec::InstanceRef)
         ));
+        assert!(matches!(
+            value_spec("Seat", "Position"),
+            Some(ValueSpec::Vector3F32)
+        ));
+        assert!(matches!(
+            value_spec("Players", "LocalPlayer"),
+            Some(ValueSpec::InstanceRef)
+        ));
         // Unknown ValueBase subclass → no spec (→ unsupported).
         assert!(value_spec("DoubleConstrainedValue", "Value").is_none());
         // Via anchors and undecoded properties → no spec.
         assert!(value_spec("BasePart", "Primitive").is_none());
         assert!(value_spec("Workspace", "World").is_none());
         assert!(value_spec("BasePart", "CanCollide").is_none());
+        // Colliding property names on unrelated classes must NOT match.
+        assert!(value_spec("BillboardGui", "Size").is_none());
+        assert!(value_spec("BlurEffect", "Size").is_none());
+        assert!(value_spec("Beam", "Transparency").is_none());
+        assert!(value_spec("Beam", "Color").is_none());
+        assert!(value_spec("Atmosphere", "Color").is_none());
+        assert!(value_spec("AccessoryDescription", "Rotation").is_none());
+    }
+
+    #[test]
+    fn colliding_property_names_on_other_classes_report_unsupported() {
+        let mut fx = fixture();
+        // Give the Team instance a "Size" offset in the offsets file — Team is
+        // not a BasePart, so `get` must report unsupported rather than decoding
+        // BasePart Vector3 bytes.
+        let mut team_props = ClassProperties::new();
+        team_props.insert("Size".into(), PropertyOffset::Direct(0x100));
+        fx.offsets.properties.insert("Team".into(), team_props);
+        let result =
+            read_property(&fx.mem, &fx.offsets, "Workspace.RedTeam", fx.team, "Size").unwrap();
+        assert!(matches!(
+            result,
+            GetResult::Unsupported {
+                supported: false,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn gui_hierarchy_and_vector2_decode() {
+        let mut mem = MockMem::default();
+        mem.alloc(0x10_0000, 0x400)
+            .alloc(0x70_0000, 0x1000)
+            .alloc(0x80_0000, 0x1000);
+
+        let mut offsets = test_offsets();
+        let mut gui_base = ClassProperties::new();
+        gui_base.insert("AbsolutePosition".into(), PropertyOffset::Direct(0xF4));
+        gui_base.insert("AbsoluteSize".into(), PropertyOffset::Direct(0xFC));
+        offsets.properties.insert("GuiBase2D".into(), gui_base);
+        let mut gui_obj = ClassProperties::new();
+        gui_obj.insert("Visible".into(), PropertyOffset::Direct(0x345));
+        offsets.properties.insert("GuiObject".into(), gui_obj);
+        let mut text_lbl = ClassProperties::new();
+        text_lbl.insert("Text".into(), PropertyOffset::Direct(0x200));
+        offsets.properties.insert("TextLabel".into(), text_lbl);
+
+        // Set up an ImageButton instance at 0x10_0000.
+        mem.set_u64(0x10_0000 + 0x18, 0x80_0000);
+        mem.set_u64(0x80_0008, 0x70_0000);
+        mem.set_sso(0x70_0000, "ImageButton");
+        mem.set_u64(0x10_0000 + 0x68, 0x70_0040);
+        mem.set_sso(0x70_0040, "IndexBTN");
+        mem.set_f32(0x10_0000 + 0xF4, 22.0);
+        mem.set_f32(0x10_0000 + 0xF8, 487.0);
+        mem.set_f32(0x10_0000 + 0xFC, 170.0);
+        mem.set_f32(0x10_0000 + 0x100, 60.0);
+        mem.set_u8(0x10_0000 + 0x345, 1);
+
+        let (ty, pos) = supported_value(
+            read_property(&mem, &offsets, "IndexBTN", 0x10_0000, "AbsolutePosition").unwrap(),
+        );
+        assert_eq!(ty, "Vector2");
+        assert_eq!(pos["x"].as_f64().unwrap(), 22.0);
+        assert_eq!(pos["y"].as_f64().unwrap(), 487.0);
+
+        let (_, size) = supported_value(
+            read_property(&mem, &offsets, "IndexBTN", 0x10_0000, "AbsoluteSize").unwrap(),
+        );
+        assert_eq!(size["x"].as_f64().unwrap(), 170.0);
+        assert_eq!(size["y"].as_f64().unwrap(), 60.0);
+
+        let (vty, vis) = supported_value(
+            read_property(&mem, &offsets, "IndexBTN", 0x10_0000, "Visible").unwrap(),
+        );
+        assert_eq!(vty, "bool");
+        assert!(vis.as_bool().unwrap());
+
+        // TextLabel.Text decodes as SSO string.
+        mem.set_sso(0x70_0080, "TextLabel");
+        mem.set_u64(0x80_0008, 0x70_0080);
+        mem.set_sso(0x10_0000 + 0x200, "Index");
+        let (tty, txt) =
+            supported_value(read_property(&mem, &offsets, "Lbl", 0x10_0000, "Text").unwrap());
+        assert_eq!(tty, "string");
+        assert_eq!(txt.as_str().unwrap(), "Index");
+
+        // Unrelated class property name collision still returns None.
+        assert!(value_spec("BillboardGui", "Size").is_none());
     }
 
     #[test]
@@ -1314,9 +1486,13 @@ mod tests {
         mem.alloc(0x10_0000, 0x100);
         let offsets = test_offsets();
 
-        mem.set_i32(0x10_0000, -42);
-        let v = read_value(&mem, &offsets, &ValueSpec::Int32, 0x10_0000).unwrap();
+        mem.set_i64(0x10_0000, -42);
+        let v = read_value(&mem, &offsets, &ValueSpec::Int64, 0x10_0000).unwrap();
         assert_eq!(v.as_i64().unwrap(), -42);
+
+        mem.set_i64(0x10_0000, 5_000_000_000);
+        let v = read_value(&mem, &offsets, &ValueSpec::Int64, 0x10_0000).unwrap();
+        assert_eq!(v.as_i64().unwrap(), 5_000_000_000);
 
         mem.set_f64(0x10_0008, 1234.5);
         let v = read_value(&mem, &offsets, &ValueSpec::Float64, 0x10_0008).unwrap();

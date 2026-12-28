@@ -107,14 +107,15 @@ gameapi → (independent, HTTP only)
   problem), `NoMainWindow`.
 
 ### 3.2 `memory`
-The only module containing `unsafe`. Everything above it is safe Rust over
-`Result`/`Option`.
+Together with `attach`, this module forms the crate's Win32 FFI `unsafe`
+boundary. Everything above it is safe Rust over `Result`/`Option`.
 
 - `read<T>(addr) -> Result<T>` for `u8/u16/u32/u64/i32/f32/f64/pointer`.
 - **Batched reads**: pointer-chain resolution coalesces adjacent reads where
   possible; a small LRU cache (keyed by address) absorbs repeated reads during
   tree walks.
-- **Roblox SSO string decoding** (from the `roblox-external-sdk` reference):
+- **Roblox SSO string decoding** (MSVC `std::string`, from the
+  `roblox-external-sdk` reference):
   ```text
   struct FRobloxString {
       union { char inline_buf[0x10]; char* heap_ptr; }  // +0x00
@@ -122,8 +123,9 @@ The only module containing `unsafe`. Everything above it is safe Rust over
       size_t capacity;                                  // +0x18
   }
   ```
-  - `length < 0x10` → read inline buffer.
-  - otherwise → follow `heap_ptr`.
+  - `capacity < 0x10` (and `length < 0x10`) → read inline buffer.
+  - otherwise → follow `heap_ptr` (even when `length` later shrinks below
+    `0x10`).
   - `length == 0 || length > 0x100` → treat as failed read (sentinel), never
     panic. Public API surfaces failure as `Err(StringReadError)`, not `"unknown"`
     (the sentinel is an internal detail).

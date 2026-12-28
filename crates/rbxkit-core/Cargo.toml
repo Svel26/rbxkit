@@ -6,6 +6,7 @@ license.workspace = true
 description = "External (no-injection) Roblox client observation and automation primitives"
 
 [dependencies]
+image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

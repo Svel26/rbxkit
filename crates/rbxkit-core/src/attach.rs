@@ -11,19 +11,52 @@
 //! note per docs/DEVELOPMENT.md §4.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, TRUE};
+use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HWND, LPARAM, POINT, RECT, TRUE};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::System::Console::{SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_C_EVENT};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, Process32FirstW, Process32NextW,
     MODULEENTRY32W, PROCESSENTRY32W, TH32CS_SNAPMODULE, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_VM_READ};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsWindowVisible,
+    EnumWindows, GetClassNameW, GetClientRect, GetForegroundWindow, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    SetForegroundWindow, ShowWindow, SW_RESTORE,
 };
 
 use crate::error::{Error, Result};
+
+/// RAII wrapper around a read-only (`PROCESS_VM_READ`) process handle.
+///
+/// Sharing this via `Arc<OwnedHandle>` guarantees the kernel handle stays
+/// alive for as long as any [`crate::memory::Memory`] reader exists and is
+/// closed exactly once when the last owner drops.
+#[derive(Debug)]
+pub struct OwnedHandle(HANDLE);
+
+// SAFETY: A `PROCESS_VM_READ` handle is an immutable kernel-object reference;
+// `ReadProcessMemory` is safe to invoke concurrently on the same handle from
+// multiple threads, and `OwnedHandle` closes it only in `Drop` when no other
+// owner exists.
+unsafe impl Send for OwnedHandle {}
+unsafe impl Sync for OwnedHandle {}
+
+impl OwnedHandle {
+    pub(crate) fn raw(&self) -> HANDLE {
+        self.0
+    }
+}
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        // SAFETY: we own this handle and close it exactly once.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
 
 /// The process we attach to. Roblox Studio (`RobloxStudioBeta.exe`) is
 /// intentionally out of scope for v1 (different memory layout, no game).
@@ -32,21 +65,66 @@ pub const ROBLOX_PROCESS: &str = "RobloxPlayerBeta.exe";
 /// A top-level window belonging to the Roblox process.
 #[derive(Debug, Clone)]
 pub struct WindowInfo {
+    hwnd: isize,
     pub title: String,
     pub class_name: String,
     pub left: i32,
     pub top: i32,
     pub right: i32,
     pub bottom: i32,
+    pub client_left: i32,
+    pub client_top: i32,
+    pub client_right: i32,
+    pub client_bottom: i32,
 }
 
 impl WindowInfo {
+    pub fn hwnd_raw(&self) -> isize {
+        self.hwnd
+    }
+
+    pub(crate) fn hwnd(&self) -> HWND {
+        HWND(self.hwnd as *mut std::ffi::c_void)
+    }
+
     pub fn width(&self) -> i32 {
         self.right - self.left
     }
+
     pub fn height(&self) -> i32 {
         self.bottom - self.top
     }
+
+    pub fn client_width(&self) -> i32 {
+        self.client_right - self.client_left
+    }
+
+    pub fn client_height(&self) -> i32 {
+        self.client_bottom - self.client_top
+    }
+}
+
+/// Whether `window` is currently the foreground window.
+pub fn is_focused(window: &WindowInfo) -> bool {
+    // SAFETY: GetForegroundWindow takes no pointers and returns a handle or null.
+    unsafe { GetForegroundWindow() == window.hwnd() }
+}
+
+/// Restore (if minimized) and bring `window` to the foreground.
+pub fn focus_window(window: &WindowInfo) -> Result<()> {
+    let hwnd = window.hwnd();
+    // SAFETY: pure Win32 calls on a window handle returned by EnumWindows.
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        if !SetForegroundWindow(hwnd).as_bool() {
+            return Err(Error::Win32 {
+                message: "SetForegroundWindow returned false".to_string(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// A successful attach: live read-only handle + client identification.
@@ -60,7 +138,7 @@ pub struct Attachment {
     pub module_base: u64,
     /// Main game window, if one was found (headless/launcher states: None).
     pub window: Option<WindowInfo>,
-    handle: windows::Win32::Foundation::HANDLE,
+    handle: Arc<OwnedHandle>,
 }
 
 impl Attachment {
@@ -88,13 +166,15 @@ impl Attachment {
         };
 
         // SAFETY: OpenProcess with PROCESS_VM_READ only. Failure (error 5,
-        // access denied) almost always means an elevation mismatch.
-        let handle = unsafe { OpenProcess(PROCESS_VM_READ, false, pid) }.map_err(|e| {
+        // access denied) almost always means an elevation mismatch. Wrap in
+        // OwnedHandle immediately so subsequent fallible checks cannot leak it.
+        let raw_handle = unsafe { OpenProcess(PROCESS_VM_READ, false, pid) }.map_err(|e| {
             Error::HandleDenied {
                 pid,
                 message: e.to_string(),
             }
         })?;
+        let handle = Arc::new(OwnedHandle(raw_handle));
 
         let (process_path, module_base) = module_info(pid)?.ok_or_else(|| Error::NoModule {
             pid,
@@ -116,16 +196,48 @@ impl Attachment {
         })
     }
 
-    pub fn handle(&self) -> windows::Win32::Foundation::HANDLE {
-        self.handle
+    pub fn handle(&self) -> Arc<OwnedHandle> {
+        Arc::clone(&self.handle)
     }
 }
 
-impl Drop for Attachment {
-    fn drop(&mut self) {
-        // SAFETY: we own this handle and close it exactly once.
-        let _ = unsafe { CloseHandle(self.handle) };
+static CTRL_C_FLAG: OnceLock<Mutex<Option<Arc<AtomicBool>>>> = OnceLock::new();
+static CTRL_C_INSTALLED: OnceLock<bool> = OnceLock::new();
+
+// SAFETY (callback contract): invoked by the OS on a dedicated console-ctrl
+// thread. Only locks a small mutex to flip the registered AtomicBool; never
+// panics or performs blocking I/O.
+unsafe extern "system" fn console_ctrl_handler(ctrl_type: u32) -> BOOL {
+    if ctrl_type == CTRL_C_EVENT || ctrl_type == CTRL_BREAK_EVENT {
+        if let Some(slot) = CTRL_C_FLAG.get() {
+            if let Ok(guard) = slot.lock() {
+                if let Some(flag) = guard.as_ref() {
+                    flag.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+        return TRUE;
     }
+    BOOL(0)
+}
+
+/// Register `stop` to be set to `true` on Ctrl-C / Ctrl-Break.
+pub fn install_ctrl_c_handler(stop: Arc<AtomicBool>) -> Result<()> {
+    let slot = CTRL_C_FLAG.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = slot.lock() {
+        *guard = Some(stop);
+    }
+    if CTRL_C_INSTALLED.get().is_none() {
+        // SAFETY: `console_ctrl_handler` matches the Win32 `PHANDLER_ROUTINE`
+        // signature and only accesses static synchronized state.
+        unsafe { SetConsoleCtrlHandler(Some(console_ctrl_handler), true) }.map_err(|e| {
+            Error::Win32 {
+                message: format!("SetConsoleCtrlHandler: {e}"),
+            }
+        })?;
+        let _ = CTRL_C_INSTALLED.set(true);
+    }
+    Ok(())
 }
 
 /// One line of `rbx attach --all` output.
@@ -274,13 +386,40 @@ unsafe extern "system" fn window_enum_proc(
     } else {
         String::new()
     };
+    let mut crect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let mut origin = POINT { x: 0, y: 0 };
+    let (client_left, client_top, client_right, client_bottom) =
+        if unsafe { GetClientRect(hwnd, &mut crect) }.is_ok()
+            && unsafe { ClientToScreen(hwnd, &mut origin) }.as_bool()
+            && crect.right > crect.left
+            && crect.bottom > crect.top
+        {
+            (
+                origin.x,
+                origin.y,
+                origin.x + (crect.right - crect.left),
+                origin.y + (crect.bottom - crect.top),
+            )
+        } else {
+            (rect.left, rect.top, rect.right, rect.bottom)
+        };
     let info = WindowInfo {
+        hwnd: hwnd.0 as isize,
         title,
         class_name,
         left: rect.left,
         top: rect.top,
         right: rect.right,
         bottom: rect.bottom,
+        client_left,
+        client_top,
+        client_right,
+        client_bottom,
     };
     let keep = match &scan.best {
         Some((best_area, _)) => area > *best_area,

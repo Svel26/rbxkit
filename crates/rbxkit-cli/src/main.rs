@@ -19,12 +19,15 @@ use serde::Serialize;
 use rbxkit_core::attach::{self, Attachment, WindowInfo};
 use rbxkit_core::datamodel::{self, TreeOptions};
 use rbxkit_core::error::{Error, Result};
+use rbxkit_core::input;
 use rbxkit_core::memory::Memory;
 use rbxkit_core::offsets::{
     self as offsets_loader, DataModelSection, InstanceSection, OffsetFile, Offsets,
 };
+use rbxkit_core::project::{self, Viewport};
 use rbxkit_core::props::{self, GetResult};
 use rbxkit_core::time::{utc_now_rfc3339, Timer};
+use rbxkit_core::vision::{self, CaptureBackend, CaptureRect, Capturer};
 use rbxkit_core::watch::{self, WatchEvent, WatchOptions, WatchSpec};
 
 #[derive(Parser)]
@@ -128,6 +131,170 @@ enum Command {
     Offsets {
         #[command(subcommand)]
         command: OffsetsCommand,
+    },
+    /// Project a DataModel instance's world position to screen coordinates (§3.7)
+    Project {
+        /// Instance path (e.g. Workspace.Baseplate or Players.Me.Character)
+        path: String,
+        /// Target a specific Roblox PID (default: the only one found)
+        #[arg(long)]
+        pid: Option<u32>,
+        /// Machine-readable output
+        #[arg(long)]
+        json: bool,
+        /// Offset-file directory override
+        #[arg(long)]
+        offsets: Option<PathBuf>,
+    },
+    /// Capture the Roblox window (DXGI with BitBlt fallback, §3.6)
+    Shot {
+        /// Capture the Roblox client area (default)
+        #[arg(long, default_value_t = true)]
+        window: bool,
+        /// Capture the full outer window frame (including title bar/borders)
+        #[arg(long)]
+        full_window: bool,
+        /// Output PNG path
+        #[arg(long, default_value = "shot.png")]
+        out: PathBuf,
+        /// Benchmark N frames instead of saving a PNG
+        #[arg(long)]
+        bench: Option<u32>,
+        /// Target a specific Roblox PID (default: the only one found)
+        #[arg(long)]
+        pid: Option<u32>,
+        /// Machine-readable output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Computer-vision detection primitives (§3.6)
+    Vision {
+        #[command(subcommand)]
+        command: VisionCommand,
+    },
+    /// Send OS-level keyboard and mouse input (§3.8)
+    Input {
+        #[command(subcommand)]
+        command: InputCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum VisionCommand {
+    /// Find matching color blobs or template occurrences
+    Find {
+        /// Hex color (#RRGGBB or RRGGBB)
+        #[arg(long)]
+        color: Option<String>,
+        /// Path to a PNG template image (normalized cross-correlation)
+        #[arg(long)]
+        template: Option<PathBuf>,
+        /// Per-channel tolerance for --color (0..255)
+        #[arg(long, default_value_t = 10)]
+        tolerance: u8,
+        /// Minimum blob area in pixels for --color
+        #[arg(long, default_value_t = 1)]
+        min_px: usize,
+        /// Maximum blob area in pixels for --color
+        #[arg(long)]
+        max_px: Option<usize>,
+        /// Similarity threshold for --template (0..1)
+        #[arg(long, default_value_t = 0.85)]
+        threshold: f64,
+        /// Maximum detections to return for --template
+        #[arg(long, default_value_t = 10)]
+        max_results: usize,
+        /// Search an existing PNG file instead of capturing the live window
+        #[arg(long)]
+        image: Option<PathBuf>,
+        /// Target a specific Roblox PID (default: the only one found)
+        #[arg(long)]
+        pid: Option<u32>,
+        /// Machine-readable output
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum InputCommand {
+    /// Press and release a key (scancode SendInput or --bg PostMessage)
+    Key {
+        /// Key name (e.g. W, Space, Enter, F1, LShift, Up)
+        key: String,
+        /// Hold duration in milliseconds
+        #[arg(long, default_value_t = 50)]
+        hold: u64,
+        /// Random extra delay in milliseconds (0..=jitter)
+        #[arg(long, default_value_t = 0)]
+        jitter: u64,
+        /// Background PostMessage mode (keyboard usually works; camera look does not)
+        #[arg(long)]
+        bg: bool,
+        /// Activate the Roblox window before sending foreground input
+        #[arg(long)]
+        focus: bool,
+        /// Target a specific Roblox PID (default: the only one found)
+        #[arg(long)]
+        pid: Option<u32>,
+    },
+    /// Click at desktop coordinates (x, y)
+    Click {
+        #[arg(allow_hyphen_values = true)]
+        x: i32,
+        #[arg(allow_hyphen_values = true)]
+        y: i32,
+        /// Mouse button: left, right, or middle
+        #[arg(long, default_value = "left")]
+        button: String,
+        /// Hold duration in milliseconds
+        #[arg(long, default_value_t = 30)]
+        hold: u64,
+        /// Random extra delay in milliseconds (0..=jitter)
+        #[arg(long, default_value_t = 0)]
+        jitter: u64,
+        /// Background PostMessage mode
+        #[arg(long)]
+        bg: bool,
+        /// Activate the Roblox window before sending foreground input
+        #[arg(long)]
+        focus: bool,
+        /// Target a specific Roblox PID (default: the only one found)
+        #[arg(long)]
+        pid: Option<u32>,
+    },
+    /// Move the cursor to (x, y), or by a relative delta with --relative
+    Move {
+        #[arg(allow_hyphen_values = true)]
+        x: i32,
+        #[arg(allow_hyphen_values = true)]
+        y: i32,
+        /// Treat (x, y) as a relative delta (foreground SendInput only)
+        #[arg(long)]
+        relative: bool,
+        /// Background PostMessage mode
+        #[arg(long)]
+        bg: bool,
+        /// Activate the Roblox window before sending foreground input
+        #[arg(long)]
+        focus: bool,
+        /// Target a specific Roblox PID (default: the only one found)
+        #[arg(long)]
+        pid: Option<u32>,
+    },
+    /// Scroll the mouse wheel (multiples of 120 = one notch)
+    Wheel {
+        #[arg(allow_hyphen_values = true)]
+        delta: i32,
+        /// Background PostMessage mode
+        #[arg(long)]
+        bg: bool,
+        /// Activate the Roblox window before sending foreground input
+        #[arg(long)]
+        focus: bool,
+        /// Target a specific Roblox PID (default: the only one found)
+        #[arg(long)]
+        pid: Option<u32>,
     },
 }
 
@@ -274,6 +441,46 @@ fn run(cli: Cli) -> Result<()> {
                 offsets,
             } => cmd_offsets_update(version, pid, dry_run, offsets),
         },
+        Command::Project {
+            path,
+            pid,
+            json,
+            offsets,
+        } => cmd_project(path, pid, json, offsets),
+        Command::Shot {
+            window,
+            full_window,
+            out,
+            bench,
+            pid,
+            json,
+        } => cmd_shot(window, full_window, out, bench, pid, json),
+        Command::Vision { command } => match command {
+            VisionCommand::Find {
+                color,
+                template,
+                tolerance,
+                min_px,
+                max_px,
+                threshold,
+                max_results,
+                image,
+                pid,
+                json,
+            } => cmd_vision_find(
+                color,
+                template,
+                tolerance,
+                min_px,
+                max_px,
+                threshold,
+                max_results,
+                image,
+                pid,
+                json,
+            ),
+        },
+        Command::Input { command } => cmd_input(command),
     }
 }
 
@@ -614,10 +821,11 @@ fn cmd_watch(
     let options = WatchOptions { specs, tree, hz };
     let (tx, rx) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
+    let _ = attach::install_ctrl_c_handler(Arc::clone(&stop));
     let stop_worker = Arc::clone(&stop);
 
-    // The worker owns the reads (Memory is Send); `attachment` stays on this
-    // thread so the process handle lives until the worker is joined below.
+    // `Memory` holds an `Arc<OwnedHandle>`, so the handle stays valid even on
+    // the worker thread regardless of drop order.
     let worker = std::thread::spawn(move || {
         watch::run(&memory, &offsets, data_model, &options, &stop_worker, tx);
     });
@@ -625,6 +833,9 @@ fn cmd_watch(
     let deadline = duration.map(|secs| Instant::now() + Duration::from_secs(secs.max(1)));
     let mut status = Ok(());
     loop {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
         if let Some(deadline) = deadline {
             if Instant::now() >= deadline {
                 break;
@@ -638,7 +849,7 @@ fn cmd_watch(
                 }
             }
             // Worker gone (shouldn't happen before `stop`) or timeout — loop
-            // and re-check the deadline.
+            // and re-check `stop` / the deadline.
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
         }
@@ -895,4 +1106,385 @@ fn fetch_text(url: &str) -> std::result::Result<String, String> {
 /// `YYYY-MM-DD` (UTC) for the `retrievedAt` provenance field.
 fn today() -> String {
     utc_now_rfc3339().chars().take(10).collect()
+}
+
+// ---- rbx project ----
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectJson {
+    path: String,
+    visible: bool,
+    in_front: bool,
+    distance: f64,
+    screen: project::Vec2,
+    viewport: project::Vec2,
+    world: project::Vec3,
+    ndc: project::Vec2,
+}
+
+fn cmd_project(
+    path: String,
+    pid: Option<u32>,
+    json: bool,
+    offsets_dir: Option<PathBuf>,
+) -> Result<()> {
+    let attachment = Attachment::attach(pid)?;
+    let window = attachment.window.as_ref().ok_or(Error::NoMainWindow {
+        pid: attachment.pid,
+    })?;
+    let viewport = Viewport::from_window(window);
+
+    let memory = Memory::new(attachment.handle());
+    let offset_file = offsets_loader::load(offsets_dir.as_deref(), &attachment.client_version)?;
+    let offsets = Offsets::from_file(&offset_file);
+    let data_model = datamodel::find_data_model(&memory, &offsets, attachment.module_base)?;
+
+    let proj = project::project_path(&memory, &offsets, data_model, &path, &viewport)?;
+    if json {
+        print_json(&ProjectJson {
+            path,
+            visible: proj.visible,
+            in_front: proj.in_front,
+            distance: proj.distance,
+            screen: proj.screen,
+            viewport: proj.viewport,
+            world: proj.world,
+            ndc: proj.ndc,
+        })?;
+    } else {
+        println!(
+            "{path}: visible={} in_front={} distance={:.2} screen=({:.1}, {:.1}) viewport=({:.1}, {:.1})",
+            proj.visible,
+            proj.in_front,
+            proj.distance,
+            proj.screen.x,
+            proj.screen.y,
+            proj.viewport.x,
+            proj.viewport.y
+        );
+    }
+    Ok(())
+}
+
+// ---- rbx shot ----
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ShotJson {
+    path: String,
+    width: u32,
+    height: u32,
+    origin_x: i32,
+    origin_y: i32,
+    backend: CaptureBackend,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ShotBenchJson {
+    frames: u32,
+    elapsed_ms: u128,
+    fps: f64,
+    width: u32,
+    height: u32,
+    backend: CaptureBackend,
+}
+
+fn cmd_shot(
+    _window_flag: bool,
+    full_window: bool,
+    out: PathBuf,
+    bench: Option<u32>,
+    pid: Option<u32>,
+    json: bool,
+) -> Result<()> {
+    let attachment = Attachment::attach(pid)?;
+    let window = attachment.window.as_ref().ok_or(Error::NoMainWindow {
+        pid: attachment.pid,
+    })?;
+    let rect = if full_window {
+        CaptureRect::from_window_outer(window)
+    } else {
+        CaptureRect::from_window_client(window)
+    };
+
+    if let Some(frames) = bench {
+        if frames == 0 {
+            return Err(Error::BadArguments {
+                message: "--bench requires at least 1 frame".to_string(),
+            });
+        }
+        let mut capturer = Capturer::new(rect);
+        let timer = Timer::start();
+        let mut last = None;
+        for _ in 0..frames {
+            last = Some(capturer.capture(rect)?);
+        }
+        let elapsed_ms = timer.elapsed_ms();
+        let last = last.expect("frames >= 1");
+        let fps = if elapsed_ms == 0 {
+            f64::from(frames) * 1000.0
+        } else {
+            f64::from(frames) * 1000.0 / (elapsed_ms as f64)
+        };
+        if json {
+            print_json(&ShotBenchJson {
+                frames,
+                elapsed_ms,
+                fps,
+                width: last.width,
+                height: last.height,
+                backend: last.backend,
+            })?;
+        } else {
+            println!(
+                "captured {frames} frames ({}x{}, {:?}) in {elapsed_ms} ms — {fps:.1} fps",
+                last.width, last.height, last.backend
+            );
+        }
+        return Ok(());
+    }
+
+    let frame = vision::capture_rect(rect)?;
+    frame.save_png(&out)?;
+    if json {
+        print_json(&ShotJson {
+            path: out.display().to_string(),
+            width: frame.width,
+            height: frame.height,
+            origin_x: frame.origin_x,
+            origin_y: frame.origin_y,
+            backend: frame.backend,
+        })?;
+    } else {
+        println!(
+            "saved {} ({}x{}, {:?})",
+            out.display(),
+            frame.width,
+            frame.height,
+            frame.backend
+        );
+    }
+    Ok(())
+}
+
+// ---- rbx vision find ----
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VisionDetectionJson {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    cx: f64,
+    cy: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    screen_x: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    screen_y: Option<f64>,
+    area: usize,
+    score: f64,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cmd_vision_find(
+    color: Option<String>,
+    template: Option<PathBuf>,
+    tolerance: u8,
+    min_px: usize,
+    max_px: Option<usize>,
+    threshold: f64,
+    max_results: usize,
+    image_path: Option<PathBuf>,
+    pid: Option<u32>,
+    json: bool,
+) -> Result<()> {
+    if color.is_some() == template.is_some() {
+        return Err(Error::BadArguments {
+            message: "pass exactly one of --color or --template".to_string(),
+        });
+    }
+
+    let (img, origin) = match image_path {
+        Some(path) => {
+            let loaded = vision::load_png(&path)?;
+            (loaded, None)
+        }
+        None => {
+            let attachment = Attachment::attach(pid)?;
+            let window = attachment.window.as_ref().ok_or(Error::NoMainWindow {
+                pid: attachment.pid,
+            })?;
+            let rect = CaptureRect::from_window_client(window);
+            let frame = vision::capture_rect(rect)?;
+            let img = frame.to_rgba_image()?;
+            (img, Some((frame.origin_x, frame.origin_y)))
+        }
+    };
+
+    let detections = if let Some(hex) = color {
+        let rgb = vision::parse_hex_color(&hex)?;
+        let cap = max_px.unwrap_or(usize::MAX);
+        vision::find_color(&img, rgb, tolerance, min_px, cap)
+    } else {
+        let tpl_path = template.expect("checked mutually exclusive");
+        let needle = vision::load_png(&tpl_path)?;
+        vision::find_template(&img, &needle, threshold, max_results)?
+    };
+
+    let rows: Vec<VisionDetectionJson> = detections
+        .into_iter()
+        .map(|d| VisionDetectionJson {
+            x: d.x,
+            y: d.y,
+            width: d.width,
+            height: d.height,
+            cx: d.cx,
+            cy: d.cy,
+            screen_x: origin.map(|(ox, _)| f64::from(ox) + d.cx),
+            screen_y: origin.map(|(_, oy)| f64::from(oy) + d.cy),
+            area: d.area,
+            score: d.score,
+        })
+        .collect();
+
+    if json {
+        print_json(&rows)?;
+    } else if rows.is_empty() {
+        println!("no matches found");
+    } else {
+        for r in &rows {
+            match (r.screen_x, r.screen_y) {
+                (Some(sx), Some(sy)) => println!(
+                    "box=({},{},{},{}) center=({:.1},{:.1}) screen=({:.1},{:.1}) area={} score={:.3}",
+                    r.x, r.y, r.width, r.height, r.cx, r.cy, sx, sy, r.area, r.score
+                ),
+                _ => println!(
+                    "box=({},{},{},{}) center=({:.1},{:.1}) area={} score={:.3}",
+                    r.x, r.y, r.width, r.height, r.cx, r.cy, r.area, r.score
+                ),
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---- rbx input ----
+
+fn prepare_window(pid: Option<u32>, bg: bool, focus: bool) -> Result<Option<WindowInfo>> {
+    if bg {
+        let attachment = Attachment::attach(pid)?;
+        let window = attachment.window.ok_or(Error::NoMainWindow {
+            pid: attachment.pid,
+        })?;
+        return Ok(Some(window));
+    }
+    match Attachment::attach(pid) {
+        Ok(att) => {
+            if let Some(window) = att.window {
+                if !attach::is_focused(&window) {
+                    if focus {
+                        attach::focus_window(&window)?;
+                        std::thread::sleep(Duration::from_millis(50));
+                    } else {
+                        eprintln!(
+                            "warning: Roblox window is not focused (pass --focus to activate)"
+                        );
+                    }
+                }
+                return Ok(Some(window));
+            }
+            Ok(None)
+        }
+        Err(err) if focus => Err(err),
+        Err(_) => Ok(None),
+    }
+}
+
+fn cmd_input(command: InputCommand) -> Result<()> {
+    match command {
+        InputCommand::Key {
+            key,
+            hold,
+            jitter,
+            bg,
+            focus,
+            pid,
+        } => {
+            let spec = input::parse_key(&key)?;
+            let window = prepare_window(pid, bg, focus)?;
+            if bg {
+                input::bg_key_press(
+                    window.as_ref().expect("bg requires window"),
+                    spec,
+                    hold,
+                    jitter,
+                )
+            } else {
+                input::key_press(spec, hold, jitter)
+            }
+        }
+        InputCommand::Click {
+            x,
+            y,
+            button,
+            hold,
+            jitter,
+            bg,
+            focus,
+            pid,
+        } => {
+            let btn = input::parse_mouse_button(&button)?;
+            let window = prepare_window(pid, bg, focus)?;
+            if bg {
+                input::bg_click(
+                    window.as_ref().expect("bg requires window"),
+                    btn,
+                    x,
+                    y,
+                    hold,
+                    jitter,
+                )
+            } else {
+                input::click(btn, x, y, hold, jitter)
+            }
+        }
+        InputCommand::Move {
+            x,
+            y,
+            relative,
+            bg,
+            focus,
+            pid,
+        } => {
+            if bg && relative {
+                return Err(Error::BadArguments {
+                    message: "--relative is not supported in --bg mode".to_string(),
+                });
+            }
+            let window = prepare_window(pid, bg, focus)?;
+            if bg {
+                input::bg_move(window.as_ref().expect("bg requires window"), x, y)
+            } else if relative {
+                input::move_rel(x, y)
+            } else {
+                input::move_to(x, y)
+            }
+        }
+        InputCommand::Wheel {
+            delta,
+            bg,
+            focus,
+            pid,
+        } => {
+            let window = prepare_window(pid, bg, focus)?;
+            if bg {
+                input::bg_wheel(window.as_ref().expect("bg requires window"), delta)
+            } else {
+                input::wheel(delta)
+            }
+        }
+    }
 }

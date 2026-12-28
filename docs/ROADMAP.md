@@ -90,7 +90,7 @@ Dex for observation purposes.
 
 ---
 
-## M2 — Perception and action ⬜
+## M2 — Perception and action ✅
 
 **Goal:** see the screen and act on it. The full sense→decide→act loop
 exists, memory-driven or CV-driven.
@@ -104,13 +104,35 @@ exists, memory-driven or CV-driven.
   wheel`), focus handling, `--bg` PostMessage mode with documented limits.
 
 **Acceptance criteria:**
-- [ ] `rbx shot --window` captures the game at ≥ 30 fps sustained.
-- [ ] `rbx project <part>` returns screen coords within a few pixels of the
+- [x] `rbx shot --window` captures the game at ≥ 30 fps sustained.
+      (✓ 2026-12-28 release `rbx shot --bench 60` on focused client
+      `version-52ce6b53b208434f`: 60 frames `1920x1009` via DXGI in
+      440 ms — **136.4 fps**. Fixed multi-monitor output matching,
+      `LastPresentTime == 0` initial-frame retry, BGRA8 format guard,
+      and row-based swizzle. `BitBlt` fallback also verified live.)
+- [x] `rbx project <part>` returns screen coords within a few pixels of the
       part's actual screen position (verified visually on 2 games).
-- [ ] `rbx input key W --hold 500` moves the character reliably;
+      (✓ 2026-12-28 on 2 games: (1) harness place — `WedgePartFixture`
+      projected to viewport `(764.8, 795.8)` vs `vision find` centroid
+      `(763.6, 799.5)` (~1–4 px) and `HumanoidRootPart` dead-center at
+      `(960.0, 518.8)`; (2) Steal An Egg — `HumanoidRootPart` dead-center
+      at `(960.0, 531.3)`, `kalata412` at `(850.6, 250.9)`,
+      `SpawnLocation` at `(904.2, 278.8)`.)
+- [x] `rbx input key W --hold 500` moves the character reliably;
       `rbx input click` on a UI button activates it.
-- [ ] `rbx vision find --color <hex>` finds a known UI element in a test
+      (✓ 2026-12-28: `input key W --hold 500 --focus` moved
+      `HumanoidRootPart` from `(31.99, 2.70, -18.62)` to
+      `(38.39, 2.70, -23.63)` (~8.1 studs in 500 ms). On Steal An Egg,
+      `input click -1814 541 --focus` opened the `Pet Index` panel after
+      adding `allow_hyphen_values` for negative monitor coords and a
+      hover-settle + 1px relative nudge before button-down.)
+- [x] `rbx vision find --color <hex>` finds a known UI element in a test
       game.
+      (✓ 2026-12-28: detected the red health bar at `(1790.0, 33.5)`
+      (218 px), character hair at `(957.7, 493.8)` (132 px), and
+      `WedgePartFixture` at `(763.6, 799.5)` (22 px) on harness place;
+      detected Steal An Egg's cyan `Index` button box `(22, 487, 170, 60)`
+      center `(106.4, 518.4)` (6,105 px).)
 
 ---
 

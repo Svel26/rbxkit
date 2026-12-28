@@ -30,8 +30,7 @@ use rbxkit_core::watch::{self, WatchEvent, WatchOptions, WatchSpec};
 
 /// One attached client + loaded offsets + resolved DataModel.
 struct Live {
-    /// Keeps the process handle alive for as long as `memory` is used
-    /// (`Memory` borrows the handle value, it does not own it).
+    /// Kept attached for test metadata; `Memory` holds an `Arc<OwnedHandle>`.
     #[allow(dead_code)]
     attachment: Attachment,
     memory: Memory,
@@ -282,8 +281,8 @@ fn watch_detects_distributed_game_time() {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_worker = Arc::clone(&stop);
 
-    // The worker owns the reads (Memory is Send); `_attachment` keeps the
-    // process handle alive until the worker is joined below.
+    // `Memory` holds an `Arc<OwnedHandle>`, so the handle stays valid on the
+    // worker thread until the worker finishes.
     let worker = std::thread::spawn(move || {
         watch::run(&memory, &offsets, data_model, &options, &stop_worker, tx);
     });
@@ -313,4 +312,76 @@ fn watch_detects_distributed_game_time() {
     );
     assert_eq!(path, "Workspace.DistributedGameTime");
     println!("observed {old} -> {new}");
+}
+
+/// Project a live BasePart (or `Workspace.Baseplate`) through the current
+/// camera and assert finite distance and screen coordinates.
+#[test]
+fn project_camera_and_part() {
+    use rbxkit_core::project::{self, Viewport};
+
+    let live = live();
+    let viewport = match live.attachment.window.as_ref() {
+        Some(window) => Viewport::from_window(window),
+        None => {
+            eprintln!("no visible Roblox window — skipped");
+            return;
+        }
+    };
+    let dump = live.walk("Workspace", Some(2));
+    let Some(part) = find_first(&dump.root, "Part")
+        .or_else(|| find_first(&dump.root, "MeshPart"))
+        .or_else(|| find_first(&dump.root, "SpawnLocation"))
+    else {
+        eprintln!("no BasePart under Workspace — skipped");
+        return;
+    };
+    let full_path = format!("Workspace.{}", part.path);
+    let proj = project::project_path(
+        &live.memory,
+        &live.offsets,
+        live.data_model,
+        &full_path,
+        &viewport,
+    )
+    .expect("project_path");
+    assert!(proj.distance.is_finite(), "{proj:?}");
+    assert!(
+        proj.screen.x.is_finite() && proj.screen.y.is_finite(),
+        "{proj:?}"
+    );
+    println!(
+        "projected {full_path} -> ({:.1}, {:.1}) visible={}",
+        proj.screen.x, proj.screen.y, proj.visible
+    );
+}
+
+/// Capture one frame of the Roblox client area and verify buffer dimensions.
+#[test]
+fn vision_captures_window() {
+    use rbxkit_core::vision::{self, CaptureRect};
+
+    let live = live();
+    let Some(window) = live.attachment.window.as_ref() else {
+        eprintln!("no visible Roblox window — skipped");
+        return;
+    };
+    let rect = CaptureRect::from_window_client(window);
+    let frame = vision::capture_rect(rect).expect("capture_rect");
+    assert!(frame.width > 0 && frame.height > 0);
+    assert_eq!(frame.rgba.len(), (frame.width * frame.height * 4) as usize);
+    assert!(
+        frame
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|px| px[0] != 0 || px[1] != 0 || px[2] != 0),
+        "captured frame is solid black ({:?})",
+        frame.backend
+    );
+    println!(
+        "captured {}x{} via {:?}",
+        frame.width, frame.height, frame.backend
+    );
 }

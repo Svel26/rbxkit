@@ -27,6 +27,9 @@ pub enum Error {
     #[error("main module {module} not found in process {pid}")]
     NoModule { pid: u32, module: String },
 
+    #[error("no visible main window found for process {pid}")]
+    NoMainWindow { pid: u32 },
+
     // ---- offsets (exit 3) ----
     #[error("no offset file for client version {version}\nsearched:{searched}\nsee offsets/README.md for how to add one")]
     OffsetsNotFound { version: String, searched: String },
@@ -70,7 +73,8 @@ impl Error {
             | Error::MultipleProcesses { .. }
             | Error::HandleDenied { .. }
             | Error::ClientVersion { .. }
-            | Error::NoModule { .. } => 2,
+            | Error::NoModule { .. }
+            | Error::NoMainWindow { .. } => 2,
             Error::OffsetsNotFound { .. }
             | Error::OffsetsMalformed { .. }
             | Error::OffsetsMismatch { .. } => 3,

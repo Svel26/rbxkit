@@ -43,6 +43,9 @@ pub const DEFAULT_MAX_NODES: usize = 100_000;
 /// `children` plus optional diagnostic flags).
 #[derive(Debug, Clone, Serialize)]
 pub struct TreeNode {
+    /// Remote instance address (internal identity for diffing; omitted from JSON).
+    #[serde(skip)]
+    pub addr: u64,
     /// Instance name (`?` when unreadable — stale offsets / GC'd pointer).
     pub name: String,
     /// Instance class name (`?` when unreadable).
@@ -324,6 +327,7 @@ impl<'a, R: MemReader> Walker<'a, R> {
         };
 
         let mut node = TreeNode {
+            addr,
             name,
             class,
             path,
@@ -359,7 +363,7 @@ impl<'a, R: MemReader> Walker<'a, R> {
             Ok(children) => {
                 let mut cut = false;
                 for (i, child) in children.iter().enumerate() {
-                    if i >= self.opts.max_children {
+                    if i >= self.opts.max_children || self.nodes >= self.opts.max_nodes {
                         cut = true;
                         break;
                     }
@@ -373,5 +377,128 @@ impl<'a, R: MemReader> Walker<'a, R> {
             Err(e) => node.error = Some(format!("children: {e}")),
         }
         node
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[derive(Default)]
+    struct MockMem {
+        regions: BTreeMap<u64, Vec<u8>>,
+    }
+
+    impl MockMem {
+        fn alloc(&mut self, addr: u64, len: usize) -> &mut Self {
+            self.regions.insert(addr, vec![0u8; len]);
+            self
+        }
+
+        fn put(&mut self, addr: u64, bytes: &[u8]) {
+            let (start, region) = self
+                .regions
+                .range_mut(..=addr)
+                .next_back()
+                .expect("no region covers addr");
+            let off = (addr - *start) as usize;
+            region[off..off + bytes.len()].copy_from_slice(bytes);
+        }
+
+        fn set_u64(&mut self, addr: u64, v: u64) {
+            self.put(addr, &v.to_le_bytes());
+        }
+
+        fn set_sso(&mut self, addr: u64, s: &str) {
+            let mut buf = [0u8; 0x20];
+            buf[..s.len()].copy_from_slice(s.as_bytes());
+            buf[0x10..0x18].copy_from_slice(&(s.len() as u64).to_le_bytes());
+            self.put(addr, &buf);
+        }
+    }
+
+    impl MemReader for MockMem {
+        fn read_bytes(&self, addr: u64, buf: &mut [u8]) -> Result<()> {
+            let (start, region) = self
+                .regions
+                .range(..=addr)
+                .next_back()
+                .ok_or(Error::ReadFailed { addr })?;
+            let off = (addr - *start) as usize;
+            if off + buf.len() > region.len() {
+                return Err(Error::ReadFailed { addr });
+            }
+            buf.copy_from_slice(&region[off..off + buf.len()]);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn walk_stops_at_max_nodes_and_skips_addr_in_json() {
+        let mut mem = MockMem::default();
+        mem.alloc(0x10_0000, 0x100) // root
+            .alloc(0x11_0000, 0x100) // c1
+            .alloc(0x12_0000, 0x100) // c2
+            .alloc(0x13_0000, 0x100) // c3
+            .alloc(0x20_0000, 0x200) // strings
+            .alloc(0x30_0000, 0x100) // descriptors
+            .alloc(0x40_0000, 0x100); // children container + array
+
+        let set_inst = |mem: &mut MockMem, addr: u64, slot: u64, name: &str, class: &str| {
+            let name_addr = 0x20_0000 + slot * 0x40;
+            let class_addr = name_addr + 0x20;
+            let desc_addr = 0x30_0000 + slot * 0x20;
+            mem.set_sso(name_addr, name);
+            mem.set_sso(class_addr, class);
+            mem.set_u64(desc_addr + 8, class_addr);
+            mem.set_u64(addr + 0x18, desc_addr);
+            mem.set_u64(addr + 0x68, name_addr);
+        };
+
+        set_inst(&mut mem, 0x10_0000, 0, "Root", "DataModel");
+        set_inst(&mut mem, 0x11_0000, 1, "A", "Part");
+        set_inst(&mut mem, 0x12_0000, 2, "B", "Part");
+        set_inst(&mut mem, 0x13_0000, 3, "C", "Part");
+
+        // Root has 3 children.
+        mem.set_u64(0x10_0000 + 0x70, 0x40_0000);
+        mem.set_u64(0x40_0000, 0x40_0010);
+        mem.set_u64(0x40_0008, 0x40_0040);
+        for (i, child) in [0x11_0000u64, 0x12_0000, 0x13_0000].into_iter().enumerate() {
+            mem.set_u64(0x40_0010 + i as u64 * 16, child);
+            mem.set_u64(0x40_0010 + i as u64 * 16 + 8, 1);
+        }
+
+        let offsets = Offsets {
+            children_container: 0x70,
+            name_container: 0x68,
+            name_field: 0,
+            class_descriptor: 0x18,
+            class_name_field: 8,
+            parent: Some(0x60),
+            fake_data_model_pointer: None,
+            fake_data_model_to_data_model: None,
+            game_id: None,
+            place_id: None,
+            properties: BTreeMap::new(),
+        };
+        let dump = walk(
+            &mem,
+            &offsets,
+            0x10_0000,
+            &TreeOptions {
+                max_depth: None,
+                max_children: 100,
+                max_nodes: 2,
+            },
+        )
+        .unwrap();
+        assert_eq!(dump.nodes, 2);
+        assert!(dump.truncated);
+        assert_eq!(dump.root.children.len(), 1);
+        assert_eq!(dump.root.children[0].addr, 0x11_0000);
+        let json = serde_json::to_value(&dump.root).unwrap();
+        assert!(json.get("addr").is_none());
     }
 }

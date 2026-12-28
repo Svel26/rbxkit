@@ -125,7 +125,7 @@ pub fn run<R: MemReader>(
     tx: Sender<WatchEvent>,
 ) {
     let mut baselines: HashMap<WatchSpec, Value> = HashMap::new();
-    let mut tree: HashMap<String, String> = HashMap::new();
+    let mut tree: HashMap<u64, (String, String)> = HashMap::new();
     let mut players: HashMap<String, u64> = HashMap::new();
     let mut have_tree = false;
     let mut have_players = false;
@@ -221,36 +221,51 @@ pub fn run<R: MemReader>(
     }
 }
 
-/// Numeric-aware change detection: numbers compare with an absolute epsilon
-/// (f32 round-trip noise), everything else compares exactly.
+/// Numeric-aware change detection: compares integers exactly, floats with
+/// an absolute epsilon (f32 round-trip noise), and recurses into arrays and
+/// objects so `Vector3` / `CFrame` / `Color3` get epsilon tolerance too.
 fn value_changed(old: &Value, new: &Value) -> bool {
     match (old, new) {
         (Value::Number(a), Value::Number(b)) => {
-            let (a, b) = (
+            if let (Some(ai), Some(bi)) = (a.as_i64(), b.as_i64()) {
+                return ai != bi;
+            }
+            if let (Some(au), Some(bu)) = (a.as_u64(), b.as_u64()) {
+                return au != bu;
+            }
+            let (af, bf) = (
                 a.as_f64().unwrap_or_default(),
                 b.as_f64().unwrap_or_default(),
             );
-            (a - b).abs() > FLOAT_EPSILON
+            (af - bf).abs() > FLOAT_EPSILON
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() != b.len() || a.iter().zip(b.iter()).any(|(x, y)| value_changed(x, y))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() != b.len()
+                || a.iter()
+                    .any(|(k, v)| b.get(k).is_none_or(|bv| value_changed(v, bv)))
         }
         _ => old != new,
     }
 }
 
-/// Flatten a tree dump to `path → class` (root and error nodes skipped).
+/// Flatten a tree dump to `addr → (path, class)` (root and error nodes skipped).
 fn tree_snapshot<R: MemReader>(
     mem: &R,
     offsets: &Offsets,
     data_model: u64,
-) -> Option<HashMap<String, String>> {
+) -> Option<HashMap<u64, (String, String)>> {
     let dump = datamodel::walk(mem, offsets, data_model, &TreeOptions::default()).ok()?;
     let mut snapshot = HashMap::new();
     flatten(&dump.root, &mut snapshot);
     Some(snapshot)
 }
 
-fn flatten(node: &TreeNode, out: &mut HashMap<String, String>) {
+fn flatten(node: &TreeNode, out: &mut HashMap<u64, (String, String)>) {
     if !node.path.is_empty() && node.error.is_none() {
-        out.insert(node.path.clone(), node.class.clone());
+        out.insert(node.addr, (node.path.clone(), node.class.clone()));
     }
     for child in &node.children {
         flatten(child, out);
@@ -276,17 +291,12 @@ fn player_snapshot<R: MemReader>(
         if class != "Player" || name.is_empty() {
             continue;
         }
-        // UserId through the property decoder (typed, offset-driven).
-        let user_id = match props::get(
-            mem,
-            offsets,
-            data_model,
-            &format!("Players.{name}"),
-            "UserId",
-        ) {
-            Ok(GetResult::Supported { value, .. }) => value.as_u64(),
-            _ => None,
-        };
+        // UserId directly on the known Player address (avoids re-walking DataModel).
+        let user_id =
+            match props::read_property(mem, offsets, &format!("Players.{name}"), child, "UserId") {
+                Ok(GetResult::Supported { value, .. }) => value.as_u64(),
+                _ => None,
+            };
         if let Some(user_id) = user_id {
             snapshot.insert(name, user_id);
         }
@@ -294,21 +304,28 @@ fn player_snapshot<R: MemReader>(
     Some(snapshot)
 }
 
-/// Path-set diff: `(path, class, added)` for every path only in `new`
-/// (added) or only in `old` (removed), sorted for stable output.
+/// Address-keyed snapshot diff: `(path, class, added)` for every instance
+/// added, removed, or moved/renamed (same addr with a different path), sorted
+/// for stable output. Keying by address prevents duplicate-name siblings from
+/// collapsing into a single entry.
 fn diff_maps(
-    old: &HashMap<String, String>,
-    new: &HashMap<String, String>,
+    old: &HashMap<u64, (String, String)>,
+    new: &HashMap<u64, (String, String)>,
 ) -> Vec<(String, String, bool)> {
     let mut events = Vec::new();
-    for (path, class) in new {
-        if !old.contains_key(path) {
-            events.push((path.clone(), class.clone(), true));
+    for (addr, (new_path, new_class)) in new {
+        match old.get(addr) {
+            None => events.push((new_path.clone(), new_class.clone(), true)),
+            Some((old_path, old_class)) if old_path != new_path => {
+                events.push((old_path.clone(), old_class.clone(), false));
+                events.push((new_path.clone(), new_class.clone(), true));
+            }
+            Some(_) => {}
         }
     }
-    for (path, class) in old {
-        if !new.contains_key(path) {
-            events.push((path.clone(), class.clone(), false));
+    for (addr, (old_path, old_class)) in old {
+        if !new.contains_key(addr) {
+            events.push((old_path.clone(), old_class.clone(), false));
         }
     }
     events.sort_by(|a, b| (&a.0, a.2).cmp(&(&b.0, b.2)));
@@ -360,22 +377,34 @@ mod tests {
         assert!(value_changed(&json!("a"), &json!("b")));
         assert!(!value_changed(&json!(null), &json!(null)));
         assert!(value_changed(&json!(null), &json!(1.0)));
-        // Objects compare exactly.
+        // Objects and arrays compare recursively with float epsilon.
         assert!(!value_changed(&json!({"x": 1}), &json!({"x": 1})));
         assert!(value_changed(&json!({"x": 1}), &json!({"x": 2})));
+        assert!(!value_changed(
+            &json!({"x": 1.0, "y": 2.0, "z": 3.0}),
+            &json!({"x": 1.0000001, "y": 1.9999999, "z": 3.0})
+        ));
+        assert!(value_changed(
+            &json!({"position": {"x": 1.0, "y": 2.0, "z": 3.0}}),
+            &json!({"position": {"x": 1.0, "y": 2.1, "z": 3.0}})
+        ));
+        assert!(!value_changed(&json!([1.0, 2.0]), &json!([1.0000001, 2.0])));
+        assert!(value_changed(&json!([1.0, 2.0]), &json!([1.0, 2.5])));
+        assert!(!value_changed(&json!(1666300243u64), &json!(1666300243u64)));
+        assert!(value_changed(&json!(1666300243u64), &json!(1666300244u64)));
     }
 
     #[test]
     fn snapshot_diff_reports_added_and_removed() {
-        let old: HashMap<String, String> = [
-            ("Workspace.A".to_string(), "Part".to_string()),
-            ("Workspace.B".to_string(), "Model".to_string()),
+        let old: HashMap<u64, (String, String)> = [
+            (0x10, ("Workspace.A".to_string(), "Part".to_string())),
+            (0x20, ("Workspace.B".to_string(), "Model".to_string())),
         ]
         .into_iter()
         .collect();
-        let new: HashMap<String, String> = [
-            ("Workspace.B".to_string(), "Model".to_string()),
-            ("Workspace.C".to_string(), "Model".to_string()),
+        let new: HashMap<u64, (String, String)> = [
+            (0x20, ("Workspace.B".to_string(), "Model".to_string())),
+            (0x30, ("Workspace.C".to_string(), "Model".to_string())),
         ]
         .into_iter()
         .collect();
@@ -385,6 +414,34 @@ mod tests {
             vec![
                 ("Workspace.A".to_string(), "Part".to_string(), false),
                 ("Workspace.C".to_string(), "Model".to_string(), true),
+            ]
+        );
+    }
+
+    #[test]
+    fn snapshot_diff_tracks_duplicate_names_and_renames_by_addr() {
+        // Two siblings both named `Workspace.Part`. Adding a third must emit
+        // an add event; renaming an existing one must emit remove + add.
+        let old: HashMap<u64, (String, String)> = [
+            (0x10, ("Workspace.Part".to_string(), "Part".to_string())),
+            (0x20, ("Workspace.Part".to_string(), "Part".to_string())),
+        ]
+        .into_iter()
+        .collect();
+        let new: HashMap<u64, (String, String)> = [
+            (0x10, ("Workspace.Part".to_string(), "Part".to_string())),
+            (0x20, ("Workspace.Renamed".to_string(), "Part".to_string())),
+            (0x30, ("Workspace.Part".to_string(), "Part".to_string())),
+        ]
+        .into_iter()
+        .collect();
+        let events = diff_maps(&old, &new);
+        assert_eq!(
+            events,
+            vec![
+                ("Workspace.Part".to_string(), "Part".to_string(), false),
+                ("Workspace.Part".to_string(), "Part".to_string(), true),
+                ("Workspace.Renamed".to_string(), "Part".to_string(), true),
             ]
         );
     }

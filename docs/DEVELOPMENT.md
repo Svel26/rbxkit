@@ -41,8 +41,8 @@ rbxkit/
 │   ├── rbxkit-core/        # library: attach, memory, datamodel, offsets,
 │   │                       #   watch, vision, input, gameapi, recipes
 │   │   └── src/
-│   │       ├── attach.rs
-│   │       ├── memory/     # ONLY unsafe lives here (MemReader trait + impl)
+│   │       ├── attach.rs   # Win32 process/window/handle FFI (unsafe boundary)
+│   │       ├── memory/     # MemReader trait + RPM impl (unsafe boundary)
 │   │       ├── datamodel/  # Instance, tree walk, property decoders
 │   │       ├── offsets/    # offset file loading/lookup
 │   │       ├── watch/      # snapshot diff → NDJSON events
@@ -87,9 +87,9 @@ function rbx { cargo run -p rbxkit-cli -- $args }
 ## 4. Conventions
 
 ### Code
-- **`unsafe` is confined to `crates/rbxkit-core/src/memory/`.** Everything
-  above that boundary is safe Rust. Any new `unsafe` outside `memory/` needs
-  a comment justifying it.
+- **`unsafe` is confined to the Win32 FFI boundary (`attach.rs` and
+  `src/memory/`).** Everything above that boundary is safe Rust. Any new
+  `unsafe` outside those modules needs a comment justifying it.
 - **Read-only guarantee**: no function in the public API takes `&mut` to
   target memory or exposes a write path. The `MemReader` trait has no write
   method; keep it that way (see ARCHITECTURE.md §1).
@@ -154,7 +154,7 @@ With a Roblox game open:
 1. rbx attach                  → process, PID, window, client version printed
 2. rbx tree --depth 1          → DataModel with services (Workspace, Players,
                                 Lighting, ...) and non-zero children counts
-3. rbx get Players.LocalPlayer.Name → your username
+3. rbx get Players.<name>.UserId → your user id (note: Players.LocalPlayer awaits a live-verified Players-service offset)
 4. rbx get Workspace.CurrentCamera.CFrame → plausible CFrame (numbers, not NaN)
 5. rbx shot --window           → PNG matching the game window
 6. rbx input key W --hold 200  → character walks (verify in game)
