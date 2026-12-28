@@ -1,8 +1,8 @@
 //! Core error types.
 //!
 //! Exit-code mapping (docs/DEVELOPMENT.md): `0` ok, `1` runtime, `2` attach,
-//! `3` offsets, `4` bad arguments (the last one is produced by clap in the
-//! CLI, which maps its own usage errors to exit code 4).
+//! `3` offsets, `4` bad arguments (clap usage errors and
+//! [`Error::BadArguments`]).
 
 use std::path::PathBuf;
 use thiserror::Error;
@@ -41,6 +41,10 @@ pub enum Error {
         running: String,
     },
 
+    // ---- bad arguments (exit 4) ----
+    #[error("{message}")]
+    BadArguments { message: String },
+
     // ---- runtime (exit 1) ----
     #[error("read failed at 0x{addr:x}")]
     ReadFailed { addr: u64 },
@@ -70,6 +74,7 @@ impl Error {
             Error::OffsetsNotFound { .. }
             | Error::OffsetsMalformed { .. }
             | Error::OffsetsMismatch { .. } => 3,
+            Error::BadArguments { .. } => 4,
             _ => 1,
         }
     }

@@ -3,8 +3,8 @@
 //! Exit codes (docs/DEVELOPMENT.md): `0` ok, `1` runtime, `2` attach,
 //! `3` offsets, `4` bad arguments (clap usage errors).
 //!
-//! M0 surface: `rbx attach`, `rbx tree`. M1+ adds `get`, `watch`, `shot`,
-//! `vision`, `project`, `input`, `offsets`, `run` (AGENTS.md).
+//! M0 surface: `rbx attach`, `rbx tree`. M1 adds `get`; later milestones add
+//! `watch`, `shot`, `vision`, `project`, `input`, `offsets`, `run` (AGENTS.md).
 
 use std::path::PathBuf;
 
@@ -16,6 +16,7 @@ use rbxkit_core::datamodel::{self, TreeOptions};
 use rbxkit_core::error::{Error, Result};
 use rbxkit_core::memory::Memory;
 use rbxkit_core::offsets::{self as offsets_loader, Offsets};
+use rbxkit_core::props::{self, GetResult};
 use rbxkit_core::time::{utc_now_rfc3339, Timer};
 
 #[derive(Parser)]
@@ -58,6 +59,25 @@ enum Command {
         #[arg(long)]
         max_children: Option<usize>,
         /// Machine-readable output (schema: docs/ARCHITECTURE.md §5.1)
+        #[arg(long)]
+        json: bool,
+        /// Offset-file directory override (else $RBXKIT_OFFSETS_DIR, ./offsets, <exe>/offsets)
+        #[arg(long)]
+        offsets: Option<PathBuf>,
+    },
+    /// Read one property of an instance (docs/ARCHITECTURE.md §3.3)
+    ///
+    /// Two syntaxes: `rbx get Workspace.Baseplate.Position` (split at the
+    /// last dot) or `rbx get Workspace.Baseplate Position`.
+    Get {
+        /// Instance path + property, e.g. Workspace.Baseplate.Position — or
+        /// the path and property as two separate arguments
+        #[arg(num_args = 1..=2, value_names = ["PATH", "PROPERTY"])]
+        args: Vec<String>,
+        /// Target a specific Roblox PID (default: the only one found)
+        #[arg(long)]
+        pid: Option<u32>,
+        /// Machine-readable output (schema: docs/ARCHITECTURE.md §5.2)
         #[arg(long)]
         json: bool,
         /// Offset-file directory override (else $RBXKIT_OFFSETS_DIR, ./offsets, <exe>/offsets)
@@ -159,6 +179,12 @@ fn run(cli: Cli) -> Result<()> {
             json,
             offsets,
         } => cmd_tree(pid, depth, path, max_children, json, offsets),
+        Command::Get {
+            args,
+            pid,
+            json,
+            offsets,
+        } => cmd_get(args, pid, json, offsets),
     }
 }
 
@@ -360,6 +386,90 @@ fn print_label(node: &datamodel::TreeNode, prefix: &str) {
         line.push('!');
     }
     println!("{line}");
+}
+
+// ---- rbx get ----
+
+fn cmd_get(
+    args: Vec<String>,
+    pid: Option<u32>,
+    json: bool,
+    offsets_dir: Option<PathBuf>,
+) -> Result<()> {
+    // Two syntaxes: `Workspace.Baseplate.Position` (split at the LAST dot) or
+    // `Workspace.Baseplate Position`. Anything else is a bad argument (4).
+    let (path, property) = match args.as_slice() {
+        [path, property] => (path.clone(), property.clone()),
+        [single] => match single.rsplit_once('.') {
+            Some((path, property)) => (path.to_string(), property.to_string()),
+            None => {
+                return Err(Error::BadArguments {
+                    message: format!(
+                        "'{single}' has no property — use <path>.<property> \
+                         (e.g. Workspace.Baseplate.Position) or pass the property \
+                         as a second argument"
+                    ),
+                });
+            }
+        },
+        _ => {
+            return Err(Error::BadArguments {
+                message: "expected 1 or 2 arguments (see `rbx get --help`)".to_string(),
+            });
+        }
+    };
+
+    let attachment = Attachment::attach(pid)?;
+    let memory = Memory::new(attachment.handle());
+    let offset_file = offsets_loader::load(offsets_dir.as_deref(), &attachment.client_version)?;
+    let offsets = Offsets::from_file(&offset_file);
+    let data_model = datamodel::find_data_model(&memory, &offsets, attachment.module_base)?;
+
+    // `props::get` handles the path/property ambiguity itself: trailing path
+    // segments that are instance-reference properties (CurrentCamera,
+    // Character, ...) are walked as part of the property chain.
+    let result = props::get(&memory, &offsets, data_model, &path, &property)?;
+
+    if json {
+        print_json(&result)?;
+    } else {
+        match &result {
+            GetResult::Supported {
+                path,
+                property,
+                r#type,
+                value,
+                ..
+            } => println!("{path}.{property} = {type} {}", format_value(value)),
+            GetResult::Unsupported {
+                class, property, ..
+            } => {
+                println!("{class}.{property}: not supported on this client version");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Compact single-line rendering of a JSON value for human output.
+fn format_value(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Null => "null".to_string(),
+        serde_json::Value::Bool(b) => b.to_string(),
+        serde_json::Value::Number(n) => n.to_string(),
+        serde_json::Value::String(s) => format!("{s:?}"),
+        serde_json::Value::Array(items) => {
+            let parts: Vec<String> = items.iter().map(format_value).collect();
+            format!("[{}]", parts.join(", "))
+        }
+        serde_json::Value::Object(map) => {
+            let parts: Vec<String> = map
+                .iter()
+                .map(|(key, value)| format!("{key}: {}", format_value(value)))
+                .collect();
+            format!("{{ {} }}", parts.join(", "))
+        }
+    }
 }
 
 fn print_json<T: Serialize>(value: &T) -> Result<()> {

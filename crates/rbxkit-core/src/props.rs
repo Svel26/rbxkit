@@ -86,6 +86,11 @@ impl GetResult {
 
 /// Read one property of the instance at dot-separated `path` (root-relative,
 /// e.g. `Workspace.Baseplate`). `path` may be empty (the DataModel root).
+///
+/// Trailing path segments that name instance-reference *properties* instead
+/// of children (`Workspace.CurrentCamera`) are moved into the property chain
+/// automatically, and `property` itself may be a chain like
+/// `Character.Head.Position`.
 pub fn get<R: MemReader>(
     mem: &R,
     offsets: &Offsets,
@@ -93,7 +98,85 @@ pub fn get<R: MemReader>(
     path: &str,
     property: &str,
 ) -> Result<GetResult> {
-    let addr = datamodel::resolve_path(mem, offsets, data_model, path)?;
+    // Resolve greedily: a trailing segment that is not a child may still be
+    // an instance-reference property. Drop it into the property chain until
+    // the path resolves (live: CurrentCamera is a Workspace property, not a
+    // child).
+    let mut path = path.to_string();
+    let mut property = property.to_string();
+    let addr = loop {
+        match datamodel::resolve_path(mem, offsets, data_model, &path) {
+            Ok(addr) => break addr,
+            Err(Error::PathNotFound { .. }) if path.contains('.') => {
+                let (parent, dropped) = path.rsplit_once('.').expect("dot just checked");
+                let next_path = parent.to_string();
+                let next_property = format!("{dropped}.{property}");
+                path = next_path;
+                property = next_property;
+            }
+            Err(err) => return Err(err),
+        }
+    };
+    read_property(mem, offsets, &path, addr, &property)
+}
+
+/// Read `property` — possibly a dot-separated instance-reference chain such
+/// as `Character.Head.Position` — on the instance at `addr` (dot-path
+/// `path`, echoed verbatim into the §5.2 output).
+fn read_property<R: MemReader>(
+    mem: &R,
+    offsets: &Offsets,
+    path: &str,
+    addr: u64,
+    property: &str,
+) -> Result<GetResult> {
+    // Intermediate chain segments descend through a child instance or an
+    // instance-reference property (including `Parent`).
+    if let Some((head, tail)) = property.split_once('.') {
+        let child_path = if path.is_empty() {
+            head.to_string()
+        } else {
+            format!("{path}.{head}")
+        };
+        let missing = || Error::PathNotFound {
+            parent: path.to_string(),
+            segment: head.to_string(),
+        };
+        // Children first: a path segment always wins over a same-named
+        // property (matches resolve_path semantics).
+        if let Some(child) = child_named(mem, offsets, addr, head)? {
+            return read_property(mem, offsets, &child_path, child, tail);
+        }
+        if head == "Parent" {
+            let Some(parent_offset) = offsets.parent else {
+                return Err(missing());
+            };
+            let parent = mem.read_u64(addr + parent_offset)?;
+            if parent < MIN_VALID_PTR {
+                return Err(missing());
+            }
+            return read_property(mem, offsets, &child_path, parent, tail);
+        }
+        let class = datamodel::read_class(mem, offsets, addr)?;
+        let Some((effective_class, prop_offset)) = resolve_property(offsets, &class, head) else {
+            return Err(missing());
+        };
+        // Only instance references can be descended into.
+        if !matches!(value_spec(&class, head), Some(ValueSpec::InstanceRef)) {
+            return Err(missing());
+        }
+        let Some(slot) = resolve_address(mem, offsets, addr, effective_class, prop_offset, 0)?
+        else {
+            return Err(missing());
+        };
+        // Instance-reference slots hold the target instance's pointer.
+        let next = mem.read_u64(slot)?;
+        if next < MIN_VALID_PTR {
+            return Err(missing());
+        }
+        return read_property(mem, offsets, &child_path, next, tail);
+    }
+
     let class = datamodel::read_class(mem, offsets, addr)?;
     if class.is_empty() {
         return Err(Error::Other(format!(
@@ -189,6 +272,23 @@ fn resolve_property<'a>(
         }
     }
     None
+}
+
+/// Find a child of `addr` named `segment` (first match, in slot order).
+fn child_named<R: MemReader>(
+    mem: &R,
+    offsets: &Offsets,
+    addr: u64,
+    segment: &str,
+) -> Result<Option<u64>> {
+    for child in datamodel::read_children(mem, offsets, addr)? {
+        if let Ok(name) = datamodel::read_name(mem, offsets, child) {
+            if name == segment {
+                return Ok(Some(child));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// How to interpret the bytes at a resolved property address.
@@ -365,7 +465,12 @@ fn read_value<R: MemReader>(
         }
         ValueSpec::Material => enum_value(u16_at(mem, addr)? as u64, MATERIAL_NAMES),
         ValueSpec::CameraType => enum_value(u32_at(mem, addr)? as u64, CAMERA_TYPE_NAMES),
-        ValueSpec::InstanceRef => instance_ref_json(mem, offsets, addr)?,
+        ValueSpec::InstanceRef => {
+            // The slot holds the referenced instance's pointer; a null slot
+            // is a null reference (instance_ref_json handles it).
+            let target = mem.read_u64(addr)?;
+            instance_ref_json(mem, offsets, target)?
+        }
         ValueSpec::StringSso => Value::String(mem.read_string(addr)?),
     })
 }
@@ -427,11 +532,14 @@ fn enum_value(raw: u64, table: &[(u64, &str)]) -> Value {
 }
 
 /// Instance reference: `{path, class}` via the parent chain, or null.
+/// A stale or unreadable reference decodes to null — never a guess.
 fn instance_ref_json<R: MemReader>(mem: &R, offsets: &Offsets, addr: u64) -> Result<Value> {
     if addr < MIN_VALID_PTR {
         return Ok(Value::Null);
     }
-    let class = datamodel::read_class(mem, offsets, addr)?;
+    let Ok(class) = datamodel::read_class(mem, offsets, addr) else {
+        return Ok(Value::Null);
+    };
     let path = instance_path(mem, offsets, addr)?;
     Ok(json!({ "path": path, "class": class }))
 }
@@ -459,14 +567,25 @@ fn instance_path<R: MemReader>(mem: &R, offsets: &Offsets, addr: u64) -> Result<
     };
     let mut current = addr;
     for _ in 0..MAX_PARENT_WALK {
-        let parent = mem.read_u64(current + parent_offset)?;
+        // Best-effort walk: a stale parent slot truncates the chain instead
+        // of failing the whole read (live: camera resets leave freed
+        // pointers in parent slots — reading them fails at the slot +0x18).
+        let Ok(parent) = mem.read_u64(current + parent_offset) else {
+            break;
+        };
         if parent < MIN_VALID_PTR {
             break;
         }
-        if datamodel::read_class(mem, offsets, parent)? == "DataModel" {
+        let Ok(class) = datamodel::read_class(mem, offsets, parent) else {
+            break;
+        };
+        if class == "DataModel" {
             break; // chain reached the root — the root contributes no name
         }
-        names.push(datamodel::read_name(mem, offsets, parent)?);
+        let Ok(name) = datamodel::read_name(mem, offsets, parent) else {
+            break;
+        };
+        names.push(name);
         current = parent;
     }
     names.reverse();
@@ -711,6 +830,12 @@ mod tests {
         player.insert("UserId".into(), PropertyOffset::Direct(0xB8));
         player.insert("Team".into(), PropertyOffset::Direct(0x310));
         properties.insert("Player".into(), player);
+        let mut workspace: ClassProperties = BTreeMap::new();
+        workspace.insert("CurrentCamera".into(), PropertyOffset::Direct(0x4D0));
+        properties.insert("Workspace".into(), workspace);
+        let mut camera: ClassProperties = BTreeMap::new();
+        camera.insert("FieldOfView".into(), PropertyOffset::Direct(0x128));
+        properties.insert("Camera".into(), camera);
         Offsets {
             children_container: 0x70,
             name_container: 0x68,
@@ -727,7 +852,8 @@ mod tests {
     }
 
     /// A tiny mock world: DataModel → Workspace → "Baseplate" (MeshPart with
-    /// a Primitive) plus a Team instance under Workspace.
+    /// a Primitive) plus a Team instance under Workspace, and a Camera
+    /// referenced by the `Workspace.CurrentCamera` *property* (not a child).
     struct Fixture {
         mem: MockMem,
         offsets: Offsets,
@@ -735,6 +861,7 @@ mod tests {
         part: u64,
         prim: u64,
         team: u64,
+        camera: u64,
     }
 
     fn fixture() -> Fixture {
@@ -743,6 +870,7 @@ mod tests {
         const PART: u64 = 0x30_0000;
         const PRIM: u64 = 0x40_0000;
         const TEAM: u64 = 0x50_0000;
+        const CAM: u64 = 0x60_0000;
 
         let mut mem = MockMem::default();
         mem.alloc(DM, 0x600)
@@ -750,8 +878,9 @@ mod tests {
             .alloc(PART, 0x600)
             .alloc(PRIM, 0x600)
             .alloc(TEAM, 0x600)
+            .alloc(CAM, 0x600)
             .alloc(0x70_0000, 0x20_000) // SSO strings (names + classes)
-            .alloc(0x80_0000, 0x40_000) // class descriptors
+            .alloc(0x80_0000, 0x50_000) // class descriptors
             .alloc(0x90_0000, 0x40_000); // children containers + arrays
 
         // DataModel root.
@@ -814,6 +943,18 @@ mod tests {
         mem.set_sso(0x70_0300, "RedTeam");
         mem.set_u64(TEAM + 0x70, 0);
 
+        // Camera — referenced by the Workspace.CurrentCamera property, not a
+        // child (matches the live tree).
+        mem.set_u64(CAM + 0x18, 0x84_0000);
+        mem.set_u64(0x84_0008, 0x71_0400);
+        mem.set_sso(0x71_0400, "Camera");
+        mem.set_u64(CAM + 0x60, WS);
+        mem.set_u64(CAM + 0x68, 0x70_0400);
+        mem.set_sso(0x70_0400, "Camera");
+        mem.set_u64(CAM + 0x70, 0);
+        mem.set_f32(CAM + 0x128, 1.0); // FieldOfView in radians
+        mem.set_u64(WS + 0x4D0, CAM);
+
         Fixture {
             mem,
             offsets: test_offsets(),
@@ -821,6 +962,7 @@ mod tests {
             part: PART,
             prim: PRIM,
             team: TEAM,
+            camera: CAM,
         }
     }
 
@@ -864,6 +1006,85 @@ mod tests {
         assert_eq!(r#type, "Instance");
         assert_eq!(value["path"].as_str().unwrap(), "Workspace");
         assert_eq!(value["class"].as_str().unwrap(), "Workspace");
+    }
+
+    #[test]
+    fn property_chain_walks_instance_references() {
+        let fx = fixture();
+        let mem = &fx.mem;
+        let dm = fx.data_model;
+
+        // `Workspace.CurrentCamera` is a property, not a child: the trailing
+        // segment drops into the property chain and the camera's FieldOfView
+        // (stored in radians) decodes through it.
+        let result = get(
+            mem,
+            &fx.offsets,
+            dm,
+            "Workspace.CurrentCamera",
+            "FieldOfView",
+        )
+        .unwrap();
+        match result {
+            GetResult::Supported {
+                path,
+                property,
+                r#type,
+                value,
+                ..
+            } => {
+                assert_eq!(path, "Workspace.CurrentCamera");
+                assert_eq!(property, "FieldOfView");
+                assert_eq!(r#type, "float");
+                let expected = 1.0f64.to_degrees();
+                assert!((value.as_f64().unwrap() - expected).abs() < 1e-3);
+            }
+            other => panic!("expected Supported, got {other:?}"),
+        }
+
+        // The same chain written directly into the property argument.
+        let result = get(
+            mem,
+            &fx.offsets,
+            dm,
+            "Workspace",
+            "CurrentCamera.FieldOfView",
+        )
+        .unwrap();
+        match result {
+            GetResult::Supported { path, property, .. } => {
+                assert_eq!(path, "Workspace.CurrentCamera");
+                assert_eq!(property, "FieldOfView");
+            }
+            other => panic!("expected Supported, got {other:?}"),
+        }
+
+        // A bare instance reference decodes to {path, class}.
+        let result = get(mem, &fx.offsets, dm, "Workspace", "CurrentCamera").unwrap();
+        let (r#type, value) = supported_value(result);
+        assert_eq!(r#type, "Instance");
+        assert_eq!(value["path"].as_str().unwrap(), "Workspace.Camera");
+        assert_eq!(value["class"].as_str().unwrap(), "Camera");
+    }
+
+    #[test]
+    fn stale_parent_slot_truncates_reference_path() {
+        let mut fx = fixture();
+        // A freed pointer in the parent slot must truncate the path, not fail
+        // the read (live: camera resets leave garbage behind — reading the
+        // slot fails at parent + class-descriptor offset).
+        fx.mem.set_u64(fx.camera + 0x60, 0xdead_beef_c0de_0000);
+        let result = get(
+            &fx.mem,
+            &fx.offsets,
+            fx.data_model,
+            "Workspace",
+            "CurrentCamera",
+        )
+        .unwrap();
+        let (_, value) = supported_value(result);
+        assert_eq!(value["path"].as_str().unwrap(), "Camera");
+        assert_eq!(value["class"].as_str().unwrap(), "Camera");
     }
 
     #[test]
