@@ -1,0 +1,16 @@
+[package]
+name = "rbxkit-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "rbx — external Roblox automation toolkit CLI"
+
+[[bin]]
+name = "rbx"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+rbxkit-core = { path = "../rbxkit-core" }
+serde.workspace = true
+serde_json.workspace = true

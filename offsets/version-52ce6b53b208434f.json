@@ -1,0 +1,24 @@
+{
+  "clientVersion": "version-52ce6b53b208434f",
+  "clientDisplayVersion": "0.751.0.7511605",
+  "platform": "windows-x64",
+  "source": "https://www.rbxoffsets.com/ (verified tier, dumped 2026-12-24)",
+  "retrievedAt": "2026-12-28",
+  "instance": {
+    "children_begin": "0x70",
+    "children_end": "0x8",
+    "name": "0x68",
+    "name_field": "0x0",
+    "class_name": "0x18",
+    "class_name_field": "0x8",
+    "parent": "0x60"
+  },
+  "datamodel": {
+    "fake_data_model_pointer": "0x940d350",
+    "fake_data_model_to_datamodel": "0x1f8",
+    "creator_id": "0x198",
+    "game_id": "0x1a0",
+    "place_id": "0x1a8",
+    "place_version": "0x1c4"
+  }
+}
