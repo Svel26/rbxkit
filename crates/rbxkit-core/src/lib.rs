@@ -10,11 +10,12 @@
 //! - [`project`]: camera CFrame + FOV / 2D GuiBase2D projection (§3.7)
 //! - [`vision`]: DXGI/BitBlt screen capture + color/template detection (§3.6)
 //! - [`input`]: scancode `SendInput` / `--bg` `PostMessage` primitives (§3.8)
-//! - [`recipes`]: declarative JSON automation DSL engine (§3.10, §5.4)
+//! - [`recipes`] was replaced in v0.2 by [`session`] + `python/rbxkit.py`
+//! - [`session`]: persistent NDJSON bridge for Python/external scripts
 //! - [`time`]: timing helpers
 //!
 //! Win32 FFI `unsafe` is confined to `attach`, `memory`, `vision::capture`,
-//! and `input`. M4 will focus on packaging and docs polish.
+//! and `input`.
 
 pub mod attach;
 pub mod datamodel;
@@ -24,7 +25,7 @@ pub mod memory;
 pub mod offsets;
 pub mod project;
 pub mod props;
-pub mod recipes;
+pub mod session;
 pub mod time;
 pub mod vision;
 pub mod watch;

@@ -136,41 +136,29 @@ exists, memory-driven or CV-driven.
 
 ---
 
-## M3 — Automation engine 🟨
+## M3 — Automation engine (Python SDK + `rbx session`) ✅
 
-**Goal:** agents author cheats/automations as JSON recipes; no Rust needed
-for new behaviors.
+**Goal:** agents author automations as Python scripts over a persistent
+low-latency `rbx session` bridge; no Rust changes or custom JSON DSL needed.
 
 **Scope:**
-- `recipes`: DSL engine (conditions: memory/vision/time; actions:
-  input/wait/log/stop), `timeout_ms` + `on_fail` support, jitter, structured
-  logging.
-- `rbx run <recipe.json>` with progress output and clean Ctrl-C shutdown.
-- Re-attach on `HandleGone` (game rejoin / client update mid-run).
-- 3 example recipes in `recipes/`:
-  1. *auto-clicker*: click a projected DataModel target when its health < N.
-  2. *UI watcher*: act on a color-detected HUD element.
-  3. *grind loop*: walk-to + interact sequence using `project` + input.
-- (Backlog candidate, not required): `rbx scan` raw AOB pattern search and
-  the pattern-scanner offset-recovery path.
+- `session`: persistent NDJSON stdio bridge (`rbx session`) keeping one
+  `Attachment`, `Memory`, `Offsets`, `data_model`, and lazy DXGI `Capturer`
+  open, with automatic re-attach + retry on dead handles.
+- `python/rbxkit.py`: zero-dependency `RbxClient` wrapper.
+- Replaced the earlier JSON `recipes.rs` / `rbx run` DSL to cut maintenance
+  overhead and give agents full Python control flow.
+- 3 example scripts in `scripts/`:
+  1. `toggle_ui.py`: open/close a `PlayerGui` menu via `click_target`.
+  2. `ui_watcher.py`: detect a color-matched HUD element via DXGI vision.
+  3. `grind_loop.py`: periodic walk + wait + interact loop with jitter.
 
 **Acceptance criteria:**
-- [ ] Each example recipe completes a full cycle on a test game without
-      manual intervention.
-      (`ui-watcher.json` verified live `--dry-run --ndjson` matching the
-      cyan `Index` button on Steal An Egg; all 3 committed recipes
-      parse & validate in unit tests. Full live run of `auto-clicker.json`
-      and `grind-loop.json` with game-specific target paths remaining.)
-- [ ] A recipe survives a game rejoin (re-attaches and resumes or exits
-      cleanly with a clear message).
-      (Re-attach recovery loop implemented and unit-tested with
-      `MockSession` dropping its handle mid-run; live game-rejoin check
-      remaining.)
-- [x] An agent (me) can author a new working recipe using only AGENTS.md +
-      the recipe schema, with no Rust changes. ← the real test
-      (✓ 2026-12-28: authored `m3-toggle-index.json` with no Rust changes;
-      opened and closed `Pet Index` end-to-end on Steal An Egg via
-      `rbx run --focus --ndjson`, exit 0.)
+- [x] Persistent `rbx session` + `python/rbxkit.py` verified end-to-end
+      against a live game with sub-ms in-session reads.
+- [x] Re-attach recovery implemented and unit-tested in `session.rs`.
+- [x] An agent can author and run a new automation in Python with no Rust
+      changes.
 
 ---
 

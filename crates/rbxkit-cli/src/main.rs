@@ -7,6 +7,7 @@
 //! `offsets update`; later milestones add `shot`, `vision`, `project`,
 //! `input`, `run` (AGENTS.md).
 
+use std::io::{self, BufReader};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -26,7 +27,7 @@ use rbxkit_core::offsets::{
 };
 use rbxkit_core::project::{self, Viewport};
 use rbxkit_core::props::{self, GetResult};
-use rbxkit_core::recipes::{self, LiveSession, Recipe, RecipeEvent, RunOptions};
+use rbxkit_core::session::{self, LiveSession};
 use rbxkit_core::time::{utc_now_rfc3339, Timer};
 use rbxkit_core::vision::{self, CaptureBackend, CaptureRect, Capturer};
 use rbxkit_core::watch::{self, WatchEvent, WatchOptions, WatchSpec};
@@ -178,31 +179,20 @@ enum Command {
         #[command(subcommand)]
         command: InputCommand,
     },
-    /// Execute a declarative JSON automation recipe (docs/ARCHITECTURE.md §5.4)
-    Run {
-        /// Path to the recipe JSON file
-        recipe: PathBuf,
+    /// Persistent NDJSON session bridge for Python / external scripts
+    Session {
         /// Target a specific Roblox PID (default: the only one found)
         #[arg(long)]
         pid: Option<u32>,
         /// Offset-file directory override
         #[arg(long)]
         offsets: Option<PathBuf>,
-        /// Override recipe max_iterations (0 = unlimited)
-        #[arg(long)]
-        max_iterations: Option<u64>,
-        /// Evaluate conditions and log actions without sending OS input
-        #[arg(long)]
-        dry_run: bool,
         /// Activate the Roblox window before foreground input
         #[arg(long)]
         focus: bool,
         /// Force background PostMessage mode for all input actions
         #[arg(long)]
         bg: bool,
-        /// Emit strict NDJSON progress events
-        #[arg(long)]
-        ndjson: bool,
     },
 }
 
@@ -508,25 +498,12 @@ fn run(cli: Cli) -> Result<()> {
             ),
         },
         Command::Input { command } => cmd_input(command),
-        Command::Run {
-            recipe,
+        Command::Session {
             pid,
             offsets,
-            max_iterations,
-            dry_run,
             focus,
             bg,
-            ndjson,
-        } => cmd_run(
-            recipe,
-            pid,
-            offsets,
-            max_iterations,
-            dry_run,
-            focus,
-            bg,
-            ndjson,
-        ),
+        } => cmd_session(pid, offsets, focus, bg),
     }
 }
 
@@ -1535,99 +1512,16 @@ fn cmd_input(command: InputCommand) -> Result<()> {
     }
 }
 
-// ---- rbx run ----
+// ---- rbx session ----
 
-#[allow(clippy::too_many_arguments)]
-fn cmd_run(
-    recipe_path: PathBuf,
+fn cmd_session(
     pid: Option<u32>,
     offsets_dir: Option<PathBuf>,
-    max_iterations: Option<u64>,
-    dry_run: bool,
     focus: bool,
     bg: bool,
-    ndjson: bool,
 ) -> Result<()> {
-    let recipe = Recipe::load(&recipe_path)?;
     let mut session = LiveSession::attach(pid, offsets_dir, focus, bg)?;
-    let stop = Arc::new(AtomicBool::new(false));
-    let _ = attach::install_ctrl_c_handler(Arc::clone(&stop));
-    let opts = RunOptions {
-        max_iterations,
-        dry_run,
-    };
-
-    recipes::run(&recipe, &mut session, &opts, &stop, &mut |event| {
-        print_recipe_event(&event, ndjson);
-    })?;
-    Ok(())
-}
-
-fn print_recipe_event(event: &RecipeEvent, ndjson: bool) {
-    if ndjson {
-        if let Ok(line) = serde_json::to_string(event) {
-            println!("{line}");
-        }
-        return;
-    }
-    match event {
-        RecipeEvent::Started { ts, name, steps } => {
-            println!("{ts}  started recipe '{name}' ({steps} step(s))");
-        }
-        RecipeEvent::StepMatched {
-            ts,
-            iteration,
-            step,
-        } => {
-            println!("{ts}  [#{iteration}] {step}: matched");
-        }
-        RecipeEvent::StepAction {
-            ts,
-            iteration,
-            step,
-            action,
-            dry_run,
-        } => {
-            let tag = if *dry_run { " (dry-run)" } else { "" };
-            println!("{ts}  [#{iteration}] {step}: -> {action}{tag}");
-        }
-        RecipeEvent::StepTimeout {
-            ts,
-            iteration,
-            step,
-            on_fail,
-        } => {
-            println!("{ts}  [#{iteration}] {step}: timeout (on_fail={on_fail:?})");
-        }
-        RecipeEvent::StepError {
-            ts,
-            iteration,
-            step,
-            error,
-            on_fail,
-        } => {
-            eprintln!("{ts}  [#{iteration}] {step}: error: {error} (on_fail={on_fail:?})");
-        }
-        RecipeEvent::Log {
-            ts,
-            iteration,
-            step,
-            message,
-        } => {
-            println!("{ts}  [#{iteration}] {step}: {message}");
-        }
-        RecipeEvent::Reattaching { ts, reason } => {
-            eprintln!("{ts}  connection lost ({reason}) — re-attaching...");
-        }
-        RecipeEvent::Reattached { ts } => {
-            eprintln!("{ts}  re-attached successfully");
-        }
-        RecipeEvent::Stopped {
-            ts,
-            iterations,
-            reason,
-        } => {
-            println!("{ts}  stopped after {iterations} iteration(s) ({reason})");
-        }
-    }
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    session::serve_io(&mut session, BufReader::new(stdin.lock()), stdout.lock())
 }

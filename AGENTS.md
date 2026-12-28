@@ -13,7 +13,7 @@ then follow the workflows below. The full design rationale lives in
 - Capture the screen, detect colors/templates/blobs
 - Project world coordinates to screen coordinates (via the game's camera)
 - Send OS-level keyboard/mouse input (foreground and background modes)
-- Run declarative recipes that combine the above in a loop
+- Script anything via `rbx session` (persistent NDJSON bridge) + `python/rbxkit.py`
 
 **Cannot (by design):**
 - Write to game memory (no setters — this is a guarantee, not a gap)
@@ -60,13 +60,18 @@ then follow the workflows below. The full design rationale lives in
    activate it). Negative multi-monitor coordinates work directly. Background
    mode (`--bg`) is best-effort: keyboard usually works, mouse-look does not.
 
-6. **For repeatable behavior, author a recipe** in `recipes/` (JSON, see
-   schema in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#recipe-format)) and
-   run it:
+6. **For repeatable behavior, write a Python script** in `scripts/` using
+   `python/rbxkit.py` (which keeps a single `rbx session` process open for
+   sub-millisecond reads, cached DXGI capture, and automatic re-attach):
+   ```python
+   from rbxkit import RbxClient
+
+   with RbxClient(focus=True) as rbx:
+       hit = rbx.project("Players.<me>.PlayerGui.HUD.GameHUD.LeftControls.IndexBTN")
+       if hit["visible"]:
+           rbx.click(hit["screen"]["x"], hit["screen"]["y"], jitter_ms=25)
    ```
-   rbx run recipes/my-recipe.json --dry-run --ndjson
-   rbx run recipes/my-recipe.json --focus
-   ```
+   Run it with `python scripts/my_script.py`.
 
 ## Rules for agents
 
@@ -96,9 +101,9 @@ then follow the workflows below. The full design rationale lives in
 | Input does nothing in-game | Window not focused / wrong input mode | Focus Roblox; drop `--bg`; use scancode mode |
 | Camera doesn't move with `--bg` input | PostMessage limitation | Use foreground `SendInput` mode |
 
-## Recipe authoring checklist
+## Script authoring checklist
 
-- [ ] Every `when` condition has a timeout/failure branch (games change)
-- [ ] Input actions include small randomized delays (anti-detection, robustness)
-- [ ] Recipes are idempotent: re-running after a crash shouldn't double-act
+- [ ] Guard conditions and handle `None` / `visible == False` cleanly (games change)
+- [ ] Add small randomized delays (`jitter_ms`) on input actions
+- [ ] Make loops idempotent: re-running after a crash shouldn't double-act
 - [ ] Log meaningful state on each loop iteration for debugging

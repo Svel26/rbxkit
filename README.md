@@ -15,7 +15,7 @@ with OS-level input — strictly read-only.
 - ✅ Computer vision (DXGI Desktop Duplication with `BitBlt` fallback, color blobs, NCC template matching)
 - ✅ Memory-driven projection for 3D `BasePart`/`Model` (via camera CFrame) **and** 2D `GuiBase2D` (`PlayerGui`) buttons
 - ✅ OS-level input (foreground scancode `SendInput` + background `PostMessage`)
-- ✅ Declarative JSON automation recipes with re-attach recovery
+- ✅ Zero-dependency **Python SDK** (`python/rbxkit.py`) over a persistent NDJSON `rbx session` bridge (sub-ms reads, 100+ fps DXGI, automatic re-attach)
 
 ## Status
 
@@ -52,8 +52,8 @@ cargo build --workspace --release
 # 5. Capture a screenshot (DXGI with BitBlt fallback)
 .\target\release\rbx.exe shot --out shot.png
 
-# 6. Run a declarative recipe (dry-run first)
-.\target\release\rbx.exe run recipes/ui-watcher.json --max-iterations 2 --dry-run --ndjson
+# 6. Run a Python automation script over persistent `rbx session`
+python scripts/ui_watcher.py
 ```
 
 ## CLI surface
@@ -71,7 +71,7 @@ rbx input  key <K> [--hold MS] [--jitter MS] [--bg] [--focus] [--pid N]
 rbx input  click <X> <Y> [--button left|right|middle] [--hold MS] [--jitter MS] [--bg] [--focus] [--pid N]
 rbx input  move <X> <Y> [--relative] [--bg] [--focus] [--pid N]
 rbx input  wheel <DELTA> [--bg] [--focus] [--pid N]
-rbx run    <RECIPE.json> [--max-iterations N] [--dry-run] [--focus] [--bg] [--ndjson] [--pid N] [--offsets DIR]
+rbx session [--pid N] [--offsets DIR] [--focus] [--bg]
 rbx offsets update [--version VER] [--pid N] [--dry-run] [--offsets DIR]
 ```
 
@@ -85,7 +85,7 @@ rbx offsets update [--version VER] [--pid N] [--dry-run] [--offsets DIR]
 | `1` | Runtime error |
 | `2` | Attach failure (no process, multiple processes, denied, no window) |
 | `3` | Offsets missing, malformed, or version mismatch |
-| `4` | Bad arguments / invalid recipe |
+| `4` | Bad arguments |
 
 ## Documentation
 
@@ -95,7 +95,7 @@ rbx offsets update [--version VER] [--pid N] [--dry-run] [--offsets DIR]
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Setup, build/test workflow, conventions, offset maintenance, debugging guide |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Milestones M0–M4, acceptance criteria, risks, backlog |
 | [AGENTS.md](AGENTS.md) | How AI agents should use the `rbx` CLI (workflows, recipe authoring, troubleshooting) |
-| [recipes/README.md](recipes/README.md) | Example recipes and `rbx run` usage |
+| [scripts/README.md](scripts/README.md) | Example Python scripts and `python/rbxkit.py` usage |
 
 ## Requirements
 

@@ -313,14 +313,19 @@ boundary. Everything above it is safe Rust over `Result`/`Option`.
   backlog (needed for DataStores etc.).
 - Purely auxiliary — the automation path never depends on it.
 
-### 3.10 `recipes`
-- JSON DSL (§5). The engine resolves each step's condition against
-  `datamodel`/`vision`, executes `input` actions, loops at `every_ms`,
-  and logs structured progress.
-- Conditions have an optional `timeout_ms` and an optional `on_fail` branch
-  (per the AGENTS.md recipe checklist).
-- Recipes are pure data — agents author them as files; `rbx run` executes.
-  No Rust needed to create new automations.
+### 3.10 `session` + Python SDK (`python/rbxkit.py`)
+- Replaces the earlier JSON recipe DSL (`recipes.rs` / `rbx run`) so AI agents
+  and humans can write real Python with full control flow, sorting, and math
+  while keeping Rust small and fast.
+- `rbx session` keeps one `Attachment`, `Memory`, `Offsets`, `data_model`, and
+  lazy DXGI `Capturer` alive across requests, reading NDJSON commands from
+  stdin and flushing NDJSON responses to stdout.
+- On recoverable errors when `is_alive()` is false (e.g. game rejoin
+  mid-session), `serve_io` calls `reattach()` once and retries the command.
+- `python/rbxkit.py` is a zero-dependency wrapper exposing `RbxClient`
+  (`ping`, `reattach`, `tree`, `get`, `exists`, `project`, `shot`,
+  `find_color`, `find_template`, `key`, `click`, `click_target`, `move`,
+  `wheel`, `wait`).
 
 ---
 
@@ -396,32 +401,21 @@ Unsupported: `{ "supported": false, "class": "Humanoid", "property": "SomeNewPro
 {"ts":"...","event":"player_left","name":"Player2","userId":456}
 ```
 
-### 5.4 Recipe format
+### 5.4 Session protocol (`rbx session`, NDJSON)
+Request (one JSON object per line on stdin):
 ```json
-{
-  "name": "auto-farm",
-  "every_ms": 500,
-  "max_iterations": 0,
-  "steps": [
-    {
-      "id": "attack",
-      "when": { "memory": { "path": "Workspace.Mob.Humanoid.Health", "lt": 100 } },
-      "timeout_ms": 5000,
-      "on_fail": "continue",
-      "then": { "input": { "click": { "project": "Workspace.Mob" } } }
-    },
-    {
-      "id": "interact",
-      "when": { "vision": { "color": "#ff0000", "min_px": 50, "tolerance": 20 } },
-      "then": { "input": { "key": "E", "hold_ms": 100 } }
-    }
-  ]
-}
+{"id":1,"cmd":"ping"}
+{"id":2,"cmd":"get","path":"Workspace.DistributedGameTime"}
+{"id":3,"cmd":"project","path":"Players.Me.PlayerGui.HUD.GameHUD.LeftControls.IndexBTN"}
+{"id":4,"cmd":"click","project":"Players.Me.PlayerGui.HUD.GameHUD.LeftControls.IndexBTN","jitter_ms":20}
+{"id":5,"cmd":"vision_find","color":"#14c8ff","tolerance":35,"min_px":500}
+{"id":6,"cmd":"quit"}
 ```
-Condition types: `memory` (ops: `eq/ne/lt/lte/gt/gte/exists/changed`),
-`vision` (`color`/`template`/`blob`), `time` (`elapsed_ms`).
-Action types: `input` (`key`/`click`/`move`/`wheel`, optional `jitter_ms`),
-`wait`, `log`, `stop`.
+Response (one JSON object per line on stdout):
+```json
+{"ok":true,"id":2,"data":{"path":"Workspace","property":"DistributedGameTime","supported":true,"type":"number","value":123.4}}
+{"ok":false,"id":9,"error":"...","code":4}
+```
 
 ---
 
