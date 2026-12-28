@@ -17,7 +17,7 @@
 //!
 //! On MSVC `std::string`, `capacity < 0x10` (at `+0x18`) means the bytes live
 //! inline at `+0x00`; if `capacity >= 0x10`, `+0x00` is a heap pointer even
-//! when `length` later shrinks below `0x10`. A `length` above [`SSO_MAX_LEN`]
+//! when `length` later shrinks below `0x10`. A `length` above `SSO_MAX_LEN`
 //! means we read a garbage pointer (sentinel), not a real string.
 
 use std::sync::Arc;

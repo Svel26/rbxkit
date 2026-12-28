@@ -3,9 +3,8 @@
 //! Exit codes (docs/DEVELOPMENT.md): `0` ok, `1` runtime, `2` attach,
 //! `3` offsets, `4` bad arguments (clap usage errors).
 //!
-//! M0 surface: `rbx attach`, `rbx tree`. M1 adds `get`, `watch` and
-//! `offsets update`; later milestones add `shot`, `vision`, `project`,
-//! `input`, `run` (AGENTS.md).
+//! Subcommands: `attach`, `tree`, `get`, `watch`, `project`, `shot`, `vision`,
+//! `input`, `session`, `offsets`. See `README.md` and `AGENTS.md`.
 
 use std::io::{self, BufReader};
 use std::path::PathBuf;
@@ -74,7 +73,7 @@ enum Command {
         /// Machine-readable output (schema: docs/ARCHITECTURE.md §5.1)
         #[arg(long)]
         json: bool,
-        /// Offset-file directory override (else $RBXKIT_OFFSETS_DIR, ./offsets, <exe>/offsets)
+        /// Offset-file directory override (else `$RBXKIT_OFFSETS_DIR`, `./offsets`, `<exe>/offsets`)
         #[arg(long)]
         offsets: Option<PathBuf>,
     },
@@ -93,7 +92,7 @@ enum Command {
         /// Machine-readable output (schema: docs/ARCHITECTURE.md §5.2)
         #[arg(long)]
         json: bool,
-        /// Offset-file directory override (else $RBXKIT_OFFSETS_DIR, ./offsets, <exe>/offsets)
+        /// Offset-file directory override (else `$RBXKIT_OFFSETS_DIR`, `./offsets`, `<exe>/offsets`)
         #[arg(long)]
         offsets: Option<PathBuf>,
     },
@@ -125,7 +124,7 @@ enum Command {
         /// the human-readable one-line format
         #[arg(long)]
         ndjson: bool,
-        /// Offset-file directory override (else $RBXKIT_OFFSETS_DIR, ./offsets, <exe>/offsets)
+        /// Offset-file directory override (else `$RBXKIT_OFFSETS_DIR`, `./offsets`, `<exe>/offsets`)
         #[arg(long)]
         offsets: Option<PathBuf>,
     },
@@ -318,7 +317,7 @@ enum InputCommand {
 #[derive(Subcommand)]
 enum OffsetsCommand {
     /// Fetch fresh offsets for a client version and merge them into
-    /// offsets/<clientVersion>.json
+    /// `offsets/<clientVersion>.json`
     ///
     /// Sources, in order: theo (`offsets.imtheo.lol`), then the rbxoffsets
     /// verified tier. Existing entries in the file's `properties` section

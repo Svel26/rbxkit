@@ -75,7 +75,7 @@ then follow the workflows below. The full design rationale lives in
 
 ## Rules for agents
 
-- **Never assume writes are possible.** If a cheat needs a value change, it must
+- **Never assume writes are possible.** If an automation needs a value change, it must
   go through input (clicking the game's own UI) or the game's own logic — the
   memory layer only reads.
 - **Prefer `rbx project` over vision** when the target exists in the DataModel.

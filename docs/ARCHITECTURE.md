@@ -19,7 +19,8 @@ deviation must update this file in the same change.
 4. **Action via OS-level input only**: `SendInput` (foreground) and
    `PostMessage` (background). No code inside the process.
 5. **Agent-friendly**: a single CLI with predictable JSON output, plus a
-   declarative recipe format AI agents can author and execute.
+   persistent NDJSON session bridge (`rbx session`) and zero-dependency Python
+   SDK (`python/rbxkit.py`).
 
 ### Non-goals
 - **No memory writes.** Not in v1, not as an escape hatch. (Revisit only if a
@@ -49,7 +50,7 @@ deviation must update this file in the same change.
 ┌─────────────────────────────────────────────────────────────────────┐
 │                          rbx CLI (`rbx`)                            │
 │   attach · tree · get · watch · shot · vision · project · input    │
-│   run · api · offsets                                               │
+│   session · offsets                                                 │
 └──────────────┬──────────────────────────────────────────────────────┘
                │
 ┌──────────────▼──────────────────────────────────────────────────────┐
@@ -67,8 +68,8 @@ deviation must update this file in the same change.
 │  └─────────┘               └───────────┘                            │
 │                                    │                                 │
 │  ┌─────────┐               ┌───────▼───────┐                        │
-│  │ gameapi │               │ recipes       │                        │
-│  │ (web)   │               │ (DSL engine)  │                        │
+│  │ gameapi │               │ session       │                        │
+│  │(backlog)│               │ (NDJSON stdio)│                        │
 │  └─────────┘               └───────────────┘                        │
 └─────────────────────────────────────────────────────────────────────┘
                │ ReadProcessMemory        │ SendInput/PostMessage
@@ -81,11 +82,11 @@ deviation must update this file in the same change.
 Dependency direction is strictly one-way:
 
 ```
-cli → recipes → { datamodel, vision, input }
+cli → session → { datamodel, props, project, vision, input }
 datamodel → memory → attach
 watch → datamodel
 offsets → (loaded by) memory
-gameapi → (independent, HTTP only)
+gameapi → (backlog, independent HTTP only)
 ```
 
 ---
@@ -298,7 +299,7 @@ boundary. Everything above it is safe Rust over `Result`/`Option`.
   Documented limitations: keyboard events usually work; mouse movement for
   camera rotation is unreliable (Roblox consumes raw input for look). Use for
   "keep using my PC" scenarios only.
-- Optional inter-input jitter (configurable, default on for recipes) to avoid
+- Optional inter-input jitter (configurable via `--jitter` / `jitter_ms`) to avoid
   perfectly periodic input patterns.
 - Focus handling: `rbx input` warns (and `--focus` forces) activating the
   Roblox window in foreground mode.
@@ -314,9 +315,8 @@ boundary. Everything above it is safe Rust over `Result`/`Option`.
 - Purely auxiliary — the automation path never depends on it.
 
 ### 3.10 `session` + Python SDK (`python/rbxkit.py`)
-- Replaces the earlier JSON recipe DSL (`recipes.rs` / `rbx run`) so AI agents
-  and humans can write real Python with full control flow, sorting, and math
-  while keeping Rust small and fast.
+- Persistent stdio NDJSON bridge letting AI agents and humans write real Python
+  with full control flow, sorting, and math while keeping Rust small and fast.
 - `rbx session` keeps one `Attachment`, `Memory`, `Offsets`, `data_model`, and
   lazy DXGI `Capturer` alive across requests, reading NDJSON commands from
   stdin and flushing NDJSON responses to stdout.
@@ -338,12 +338,11 @@ boundary. Everything above it is safe Rust over `Result`/`Option`.
 | Images | `image` | v1 detection primitives; PNG output |
 | OpenCV (optional) | `opencv` (twistedfall) | Behind `vision-opencv` feature; heavy build |
 | CLI | `clap` (derive) | Subcommands mirror the surface in README |
-| Serialization | `serde`, `serde_json` | Tree dumps, events, offsets, recipes |
-| HTTP | `reqwest` (rustls) | gameapi only |
-| Errors | `thiserror` (lib) / `anyhow` (cli) | Convention in DEVELOPMENT.md |
-| Logging | `tracing` + `tracing-subscriber` | Structured logs for recipe runs |
+| Serialization | `serde`, `serde_json` | Tree dumps, events, offsets, session NDJSON |
+| HTTP | `ureq` (native-tls) | `offsets update` |
+| Errors | `thiserror` | Core `Error` enum with exit-code mapping shared with CLI |
 
-**No async runtime in v1.** The watch loop and recipe engine are plain
+**No async runtime in v1.** The watch loop and session bridge are plain
 threads + channels; the workload is one process, one window, low rates.
 Re-evaluate only if multiple clients or high-rate event streams are needed.
 
@@ -433,7 +432,7 @@ rbxkit's posture:
 - **Input indistinguishability**: `SendInput` events carry the
   `LLMHF_INJECTED` flag — detectable by low-level hooks, but this is the same
   path a keyboard driver uses and Roblox's own anti-cheat does not act on it
-  in practice. Timing jitter in recipes further blurs periodicity.
+  in practice. Timing jitter on input actions further blurs periodicity.
 - **Known residual risks** (documented, accepted):
   - Server-side anti-cheat can still infer botting from behavior.
   - Roblox ToS technically disallows third-party input; alt-account advice.

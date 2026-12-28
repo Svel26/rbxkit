@@ -146,8 +146,6 @@ low-latency `rbx session` bridge; no Rust changes or custom JSON DSL needed.
   `Attachment`, `Memory`, `Offsets`, `data_model`, and lazy DXGI `Capturer`
   open, with automatic re-attach + retry on dead handles.
 - `python/rbxkit.py`: zero-dependency `RbxClient` wrapper.
-- Replaced the earlier JSON `recipes.rs` / `rbx run` DSL to cut maintenance
-  overhead and give agents full Python control flow.
 - 3 example scripts in `scripts/`:
   1. `toggle_ui.py`: open/close a `PlayerGui` menu via `click_target`.
   2. `ui_watcher.py`: detect a color-matched HUD element via DXGI vision.
@@ -169,7 +167,7 @@ low-latency `rbx session` bridge; no Rust changes or custom JSON DSL needed.
 
 **Scope:**
 - Release binary build + smoke test with it.
-- README quickstart finalized (install → first tree dump → first recipe).
+- README quickstart finalized (install → first tree dump → first script).
 - AGENTS.md reviewed against actual CLI behavior (every example runs).
 - LICENSE (MIT), `--version`, `--help` polish, exit codes per
   ARCHITECTURE.md §7.
@@ -210,7 +208,7 @@ low-latency `rbx session` bridge; no Rust changes or custom JSON DSL needed.
 |---|---|---|---|
 | Published offsets lag a client update | High (weekly client updates) | Blocks tree reads | `offsets update` + pattern-scanner recovery (M3 backlog) + clear `OffsetsNotFound` errors |
 | Hyperion starts flagging external reads | Low | Would force CV-only mode | VM_READ-only handle, no scans in hot paths; CV fallback already in design |
-| Property coverage insufficient for a target game | Medium | Cheats need unsupported props | `supported: false` reporting makes gaps visible; decoders are demand-driven and cheap to add |
+| Property coverage insufficient for a target game | Medium | Automations need unsupported props | `supported: false` reporting makes gaps visible; decoders are demand-driven and cheap to add |
 | Input flakiness across games | Medium | Unreliable automations | Scancode SendInput as default; jitter; retry/verify patterns from tsb-auto-fisher |
 | ToS enforcement on botting accounts | Low–Medium | Alt-account risk | Documented; read-only posture minimizes signal |
 | Scope creep toward "internal" features (writes, Lua) | Medium | Design drift | Non-goals in ARCHITECTURE.md §1 are explicit; revisit only with a concrete case |

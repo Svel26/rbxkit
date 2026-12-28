@@ -38,21 +38,25 @@ rbxkit/
 │   ├── DEVELOPMENT.md      # this file
 │   └── ROADMAP.md          # milestones, acceptance criteria, backlog
 ├── crates/
-│   ├── rbxkit-core/        # library: attach, memory, datamodel, offsets,
-│   │                       #   watch, vision, input, gameapi, recipes
+│   ├── rbxkit-core/        # library: attach, memory, datamodel, props,
+│   │                       #   offsets, watch, project, vision, input, session
 │   │   └── src/
 │   │       ├── attach.rs   # Win32 process/window/handle FFI (unsafe boundary)
+│   │       ├── datamodel.rs# DataModel resolution + tree walk
+│   │       ├── error.rs    # shared Error enum + exit-code mapping
+│   │       ├── input.rs    # SendInput / PostMessage (unsafe boundary)
 │   │       ├── memory/     # MemReader trait + RPM impl (unsafe boundary)
-│   │       ├── datamodel/  # Instance, tree walk, property decoders
-│   │       ├── offsets/    # offset file loading/lookup
-│   │       ├── watch/      # snapshot diff → NDJSON events
-│   │       ├── vision/     # capture + detection (opencv behind feature)
-│   │       ├── input/      # SendInput / PostMessage
-│   │       ├── gameapi/    # Roblox HTTP metadata
-│   │       └── recipes/    # DSL engine
-│   └── rbxkit-cli/         # `rbx` binary (clap subcommands, one per module)
+│   │       ├── offsets.rs  # offset file loading/lookup/merge
+│   │       ├── project.rs  # 3D camera + 2D GuiBase2D projection
+│   │       ├── props.rs    # property decoders
+│   │       ├── session.rs  # persistent NDJSON bridge
+│   │       ├── time.rs     # timing/RFC3339 helpers
+│   │       ├── vision/     # DXGI/BitBlt capture (unsafe) + detection
+│   │       └── watch.rs    # snapshot diff → NDJSON events
+│   └── rbxkit-cli/         # `rbx` binary (clap subcommands)
 ├── offsets/                # <clientVersion>.json offset files (committed)
-└── recipes/                # example + user automation recipes (JSON)
+├── python/                 # zero-dependency Python client (`rbxkit.py`)
+└── scripts/                # example Python automation scripts
 ```
 
 The workspace skeleton (Cargo.toml + empty crate stubs that compile) is
@@ -93,9 +97,10 @@ function rbx { cargo run -p rbxkit-cli -- $args }
 - **Read-only guarantee**: no function in the public API takes `&mut` to
   target memory or exposes a write path. The `MemReader` trait has no write
   method; keep it that way (see ARCHITECTURE.md §1).
-- **Errors**: `thiserror` enums in `rbxkit-core` (one enum per module or a
-  single `CoreError` with variants); `anyhow` with context in the CLI. Never
-  `unwrap()`/`expect()` in library code paths that touch remote memory.
+- **Errors**: `thiserror` `Error` enum in `rbxkit-core`, reused directly in
+  the CLI with structured exit codes (`0` ok, `1` runtime, `2` attach,
+  `3` offsets, `4` bad arguments). Never `unwrap()`/`expect()` in library code
+  paths that touch remote memory.
 - **No hardcoded offsets anywhere in Rust.** All engine offsets load from
   `offsets/*.json` keyed by client version. (Property *decoding logic* is
   code; property *addresses/offsets* are data.)
@@ -186,7 +191,7 @@ Steps 5–6 (`shot`, `input`) are automated at M2.
 | Vision finds nothing on a bright scene | Color tolerance too tight | Raise tolerance; prefer `rbx project` when the object is in the DataModel |
 | Input does nothing in-game | Window unfocused or VK-vs-scancode issue | Focus Roblox; confirm input uses scancodes (ARCHITECTURE.md §3.8) |
 | `--bg` clicks land but camera won't turn | PostMessage limitation (known) | Use foreground mode for camera work |
-| Tool works, then stops working mid-session | Client self-update or game rejoin changed PID | Re-run `rbx attach`; recipes should re-attach on `HandleGone` |
+| Tool works, then stops working mid-session | Client self-update or game rejoin changed PID | Re-run `rbx attach`; `rbx session` automatically re-attaches on dead handles |
 
 ### Useful references while debugging memory layouts
 - `FedoraV3/roblox-external-sdk` → `offsets.h`, `structs.h`, `memory.cpp`
@@ -202,7 +207,7 @@ Steps 5–6 (`shot`, `input`) are automated at M2.
 2. Locate the field offset for the current client version (offsets source or
    pattern scan); add it to the relevant class section in
    `offsets/<version>.json`.
-3. Implement the decoder in `crates/rbxkit-core/src/datamodel/properties/`:
+3. Implement the decoder in `crates/rbxkit-core/src/props.rs`:
    read via `MemReader`, decode to a JSON-friendly value, handle the
    "not present" case as `supported: false`.
 4. Add a live test (gated) asserting the value against a known game state.

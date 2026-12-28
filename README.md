@@ -19,7 +19,7 @@ with OS-level input — strictly read-only.
 
 ## Status
 
-✅ **v0.1.0** — Core observation, perception, input, and recipe automation are
+✅ **v0.1.0** — Core observation, perception, input, and Python scripting are
 implemented and verified live against Roblox player client `version-52ce6b53b208434f`.
 See [docs/ROADMAP.md](docs/ROADMAP.md) for milestone history and backlog items
 (such as `rbx api` and pattern-scanner offset recovery).
@@ -94,7 +94,7 @@ rbx offsets update [--version VER] [--pid N] [--dry-run] [--offsets DIR]
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Layers, module design, memory layout details, crate choices, data schemas, stealth notes |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Setup, build/test workflow, conventions, offset maintenance, debugging guide |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Milestones M0–M4, acceptance criteria, risks, backlog |
-| [AGENTS.md](AGENTS.md) | How AI agents should use the `rbx` CLI (workflows, recipe authoring, troubleshooting) |
+| [AGENTS.md](AGENTS.md) | How AI agents should use the `rbx` CLI (workflows, scripting, troubleshooting) |
 | [scripts/README.md](scripts/README.md) | Example Python scripts and `python/rbxkit.py` usage |
 
 ## Requirements
