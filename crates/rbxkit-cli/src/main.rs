@@ -3,10 +3,15 @@
 //! Exit codes (docs/DEVELOPMENT.md): `0` ok, `1` runtime, `2` attach,
 //! `3` offsets, `4` bad arguments (clap usage errors).
 //!
-//! M0 surface: `rbx attach`, `rbx tree`. M1 adds `get`; later milestones add
-//! `watch`, `shot`, `vision`, `project`, `input`, `offsets`, `run` (AGENTS.md).
+//! M0 surface: `rbx attach`, `rbx tree`. M1 adds `get` + `watch`; later
+//! milestones add `shot`, `vision`, `project`, `input`, `offsets`, `run`
+//! (AGENTS.md).
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
 use serde::Serialize;
@@ -18,6 +23,7 @@ use rbxkit_core::memory::Memory;
 use rbxkit_core::offsets::{self as offsets_loader, Offsets};
 use rbxkit_core::props::{self, GetResult};
 use rbxkit_core::time::{utc_now_rfc3339, Timer};
+use rbxkit_core::watch::{self, WatchEvent, WatchOptions, WatchSpec};
 
 #[derive(Parser)]
 #[command(
@@ -80,6 +86,38 @@ enum Command {
         /// Machine-readable output (schema: docs/ARCHITECTURE.md §5.2)
         #[arg(long)]
         json: bool,
+        /// Offset-file directory override (else $RBXKIT_OFFSETS_DIR, ./offsets, <exe>/offsets)
+        #[arg(long)]
+        offsets: Option<PathBuf>,
+    },
+    /// Watch live property changes (NDJSON event stream, §5.3)
+    ///
+    /// Each `--paths` entry is a `<path>.<property>` spec (the same syntax
+    /// `rbx get` accepts) and may be repeated or comma-separated. Emits
+    /// `property_changed` when a decoded value differs (numeric epsilon for
+    /// floats). `--tree` additionally diffs the instance tree and the
+    /// Players list for `instance_added`/`removed` and
+    /// `player_joined`/`left` at 0.5 Hz.
+    Watch {
+        /// `<path>.<property>` specs to watch (repeatable, comma-separated)
+        #[arg(long = "paths", value_delimiter = ',')]
+        paths: Vec<String>,
+        /// Also watch the tree + Players for add/remove/join/left events
+        #[arg(long)]
+        tree: bool,
+        /// Property poll rate in Hz (default 4)
+        #[arg(long, default_value_t = 4)]
+        hz: u32,
+        /// Stop after this many seconds (default: run until Ctrl-C)
+        #[arg(long)]
+        duration: Option<u64>,
+        /// Target a specific Roblox PID (default: the only one found)
+        #[arg(long)]
+        pid: Option<u32>,
+        /// Emit strict §5.3 NDJSON (one JSON object per line) instead of
+        /// the human-readable one-line format
+        #[arg(long)]
+        ndjson: bool,
         /// Offset-file directory override (else $RBXKIT_OFFSETS_DIR, ./offsets, <exe>/offsets)
         #[arg(long)]
         offsets: Option<PathBuf>,
@@ -185,6 +223,15 @@ fn run(cli: Cli) -> Result<()> {
             json,
             offsets,
         } => cmd_get(args, pid, json, offsets),
+        Command::Watch {
+            paths,
+            tree,
+            hz,
+            duration,
+            pid,
+            ndjson,
+            offsets,
+        } => cmd_watch(paths, tree, hz, duration, pid, ndjson, offsets),
     }
 }
 
@@ -475,5 +522,118 @@ fn format_value(value: &serde_json::Value) -> String {
 fn print_json<T: Serialize>(value: &T) -> Result<()> {
     let text = serde_json::to_string_pretty(value).map_err(|e| Error::Other(e.to_string()))?;
     println!("{text}");
+    Ok(())
+}
+
+// ---- rbx watch ----
+
+#[allow(clippy::too_many_arguments)]
+fn cmd_watch(
+    paths: Vec<String>,
+    tree: bool,
+    hz: u32,
+    duration: Option<u64>,
+    pid: Option<u32>,
+    ndjson: bool,
+    offsets_dir: Option<PathBuf>,
+) -> Result<()> {
+    // Parse every `<path>.<property>` spec (clap already split on commas).
+    let mut specs = Vec::with_capacity(paths.len());
+    for spec in &paths {
+        match WatchSpec::parse(spec) {
+            Some(parsed) => specs.push(parsed),
+            None => {
+                return Err(Error::BadArguments {
+                    message: format!(
+                        "'{spec}' is not a <path>.<property> spec — e.g. \
+                         Workspace.Baseplate.Position"
+                    ),
+                });
+            }
+        }
+    }
+    if specs.is_empty() && !tree {
+        return Err(Error::BadArguments {
+            message: "nothing to watch — pass --paths <path>.<property> and/or --tree".to_string(),
+        });
+    }
+    if hz == 0 {
+        return Err(Error::BadArguments {
+            message: "--hz must be at least 1".to_string(),
+        });
+    }
+
+    let attachment = Attachment::attach(pid)?;
+    let memory = Memory::new(attachment.handle());
+    let offset_file = offsets_loader::load(offsets_dir.as_deref(), &attachment.client_version)?;
+    let offsets = Offsets::from_file(&offset_file);
+    let data_model = datamodel::find_data_model(&memory, &offsets, attachment.module_base)?;
+
+    let options = WatchOptions { specs, tree, hz };
+    let (tx, rx) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_worker = Arc::clone(&stop);
+
+    // The worker owns the reads (Memory is Send); `attachment` stays on this
+    // thread so the process handle lives until the worker is joined below.
+    let worker = std::thread::spawn(move || {
+        watch::run(&memory, &offsets, data_model, &options, &stop_worker, tx);
+    });
+
+    let deadline = duration.map(|secs| Instant::now() + Duration::from_secs(secs.max(1)));
+    let mut status = Ok(());
+    loop {
+        if let Some(deadline) = deadline {
+            if Instant::now() >= deadline {
+                break;
+            }
+        }
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(event) => {
+                if let Err(err) = print_watch_event(&event, ndjson) {
+                    status = Err(err);
+                    break;
+                }
+            }
+            // Worker gone (shouldn't happen before `stop`) or timeout — loop
+            // and re-check the deadline.
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+        }
+    }
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = worker.join();
+    status
+}
+
+/// Print one watch event: strict §5.3 NDJSON, or a human-readable line.
+fn print_watch_event(event: &WatchEvent, ndjson: bool) -> Result<()> {
+    if ndjson {
+        let line = serde_json::to_string(event).map_err(|e| Error::Other(e.to_string()))?;
+        println!("{line}");
+        return Ok(());
+    }
+    match event {
+        WatchEvent::PropertyChanged { ts, path, old, new } => {
+            println!(
+                "{ts}  {path}: {} -> {}",
+                format_value(old),
+                format_value(new)
+            );
+        }
+        WatchEvent::InstanceAdded { ts, path, class } => {
+            println!("{ts}  + {path} ({class})");
+        }
+        WatchEvent::InstanceRemoved { ts, path, class } => {
+            println!("{ts}  - {path} ({class})");
+        }
+        WatchEvent::PlayerJoined { ts, name, user_id } => {
+            println!("{ts}  player joined: {name} ({user_id})");
+        }
+        WatchEvent::PlayerLeft { ts, name, user_id } => {
+            println!("{ts}  player left: {name} ({user_id})");
+        }
+    }
     Ok(())
 }

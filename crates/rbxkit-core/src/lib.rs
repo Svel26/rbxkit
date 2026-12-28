@@ -6,9 +6,10 @@
 //! - [`offsets`]: offset-file loading (`offsets/<clientVersion>.json`)
 //! - [`datamodel`]: DataModel resolution + tree walk
 //! - [`props`]: M1 property decoders (docs/ARCHITECTURE.md §3.3)
+//! - [`watch`]: snapshot-diff event engine (docs/ARCHITECTURE.md §3.5)
 //! - [`time`]: timing helpers
 //!
-//! M1+ will add `watch`, `vision`, `input`, `gameapi`, `recipes`.
+//! M2+ will add `vision`, `input`, `gameapi`, `recipes`.
 
 pub mod attach;
 pub mod datamodel;
@@ -17,3 +18,4 @@ pub mod memory;
 pub mod offsets;
 pub mod props;
 pub mod time;
+pub mod watch;

@@ -51,6 +51,14 @@ pub struct Memory {
     handle: HANDLE,
 }
 
+// SAFETY: the handle is an immutable kernel-object reference — copying it to
+// another thread is sound because `ReadProcessMemory` may be called with the
+// same handle from any thread, and the owning `Attachment` keeps both the
+// process and the handle alive for the whole session (the CLI joins the
+// watch thread before the attachment drops). This is what lets `rbx watch`
+// run its poll loop on a background thread.
+unsafe impl Send for Memory {}
+
 impl Memory {
     pub fn new(handle: HANDLE) -> Self {
         Self { handle }
