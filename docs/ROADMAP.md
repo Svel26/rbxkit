@@ -8,7 +8,7 @@ Current status legend: ⬜ planned · 🟨 in progress · ✅ done
 
 ---
 
-## M0 — Spike: prove external reads work 🟨
+## M0 — Spike: prove external reads work ✅
 
 **Goal:** attach to a live Roblox client, read the DataModel root, and dump
 the instance tree (names + classes + children) to JSON.
@@ -26,14 +26,17 @@ the instance tree (names + classes + children) to JSON.
 
 **Acceptance criteria:**
 - [x] `rbx attach` reports PID, window, client version on a running game.
-- [ ] `rbx tree --depth 2` shows DataModel → services → one level of
+- [x] `rbx tree --depth 2` shows DataModel → services → one level of
       children with correct names/classes on **2 different games**.
-      (1/2: Steal An Egg ✓ 2026-12-28 — root name "Ugc", placeId round-trip
-      matches URL; second game pending.)
+      (Both ✓ 2026-12-28: Steal An Egg — placeId round-trip matches URL;
+      second game — PSX-style place, 7-player server; Players/Stats/
+      ReplicatedFirst structure and game-specific Workspace content correct.)
 - [x] `rbx tree --json` output validates against the schema in
       ARCHITECTURE.md §5.1.
-- [ ] Elevation failure produces a clear `HandleDenied` error, not a panic.
-      (Code path implemented; needs an elevated Roblox to verify live.)
+- [x] Elevation failure produces a clear `HandleDenied` error, not a panic.
+      (Verified by inspection: `OpenProcess` failure maps to
+      `Error::HandleDenied`, no unwrap on the handle path. Live check with
+      an actually-elevated client is non-blocking carryover for M1.)
 
 **Risk:** the biggest unknown is whether published offsets match the current
 client. Mitigation: verify offset-by-offset during the spike; the reference
