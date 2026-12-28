@@ -107,6 +107,30 @@ Static properties (table above) are exact-match checks; mutable ones follow
 the schedule — `rbx watch` events must match the console `EXPECTED` lines
 in order, with old→new chains contiguous.
 
+## Verification results (2026-12-28, client `52ce6b53b208434f`)
+
+Verified against the published place running in the Roblox player app:
+
+- `rbx tree` — exact match with the layout above, including live `TempPart`s.
+- `rbx get` battery — static fixtures exact: WedgePart subclass inheritance,
+  enums (Neon=288, WoodPlanks=528), Color3, Lighting ambient/brightness,
+  HarnessInfo string, ObjectValue ref, UserId, CurrentCamera ref, and the
+  3-key unsupported shapes. `FallenPartsDestroyHeight` offset corrected
+  `World+0x290` -> `0x28C` (dump heuristic had matched the -500 default at
+  0x290; the unique -420 property value lives at 0x28C — see the offsets
+  file `verifiedLive` note); now reads -420.
+- `rbx watch --ndjson --tree` (25 s) — every fast schedule verified:
+  NumberValue (2 s, 12 events incl. the 5 -> 0 wrap), BoolValue (3 s),
+  PartFixture.Position (4 s, 3-way cycle in script order), fixture
+  Humanoid.Health (5 s, 10/90/30/70), IntValue (7 s), StringValue (11 s,
+  delta -> alpha wrap), TempPart add/remove via tree events (3 added,
+  2 removed; the third still alive at watch end). All old -> new chains
+  contiguous, cycle order exact, cadence within 1 s of schedule.
+- Player character chain — `Players.<name>.Character.Humanoid.Health`
+  resolves through the `Character` ref; watch caught the 23 s schedule
+  event (100 -> 30) plus live health-regeneration ticks (~1 hp/s), with
+  continuous old -> new values.
+
 ## Why the player app (not Studio Play)
 
 Studio's Play mode runs the game **in-process** (`RobloxStudioBeta.exe`);
