@@ -881,8 +881,14 @@ mod tests {
             offsets.property("IntValue", "Value"),
             Some(&PropertyOffset::Direct(0xA0))
         );
-        // CanCollide is intentionally absent (supported: false).
-        assert_eq!(offsets.property("BasePart", "CanCollide"), None);
+        // CanCollide verified live at Primitive+0x1BE bit 1 (0x02).
+        assert_eq!(
+            offsets.property("BasePart", "CanCollide"),
+            Some(&PropertyOffset::Via {
+                offset: 0x1BE,
+                via: "Primitive".into()
+            })
+        );
     }
 
     fn mini_dump() -> &'static str {

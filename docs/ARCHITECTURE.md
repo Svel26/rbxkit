@@ -179,9 +179,10 @@ boundary. Everything above it is safe Rust over `Result`/`Option`.
   - BasePart decoders apply unchanged to verified subclasses
     (`Part`, `MeshPart`, `WedgePart`, … — list in `props.rs`).
   - Enum tables (Material, CameraType) and bit patterns (e.g. the inverted
-    Anchored bit at `prim+0x1B0`) are type metadata, verified live.
+    Anchored bit at `prim+0x1B0` and CanCollide bit 1 `0x02` at `prim+0x1BE`)
+    are type metadata, verified live.
   - Currently unsupported by design on this client (no offset or no spec):
-    `Archivable`, `RobloxLocked`, `CanCollide`, `Humanoid.Team`,
+    `Archivable`, `RobloxLocked`, `Humanoid.Team`,
     `Lighting.ClockTime`, `Lighting.EnvironmentalThresholdIllumination`,
     and `Team` properties (`TeamColor`, `Score`, `ChildOrder`).
 - **Output formats**: human table (default) and `--json` (machine). JSON tree

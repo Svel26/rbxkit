@@ -11,6 +11,7 @@
 //! - [`vision`]: DXGI/BitBlt screen capture + color/template detection (§3.6)
 //! - [`input`]: scancode `SendInput` / `--bg` `PostMessage` primitives (§3.8)
 //! - [`session`]: persistent NDJSON bridge for Python/external scripts
+//! - [`world`]: batch `BasePart` snapshot for external navigation
 //! - [`time`]: timing helpers
 //!
 //! Win32 FFI `unsafe` is confined to `attach`, `memory`, `vision::capture`,
@@ -28,3 +29,4 @@ pub mod session;
 pub mod time;
 pub mod vision;
 pub mod watch;
+pub mod world;

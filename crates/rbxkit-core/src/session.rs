@@ -20,10 +20,11 @@ use crate::error::{Error, Result};
 use crate::input;
 use crate::memory::Memory;
 use crate::offsets::{self, Offsets};
-use crate::project::{self, Viewport};
+use crate::project::{self, Vec3, Viewport};
 use crate::props;
 use crate::time::utc_now_rfc3339;
 use crate::vision::{self, CaptureRect, Capturer};
+use crate::world::{self, PartsQuery};
 
 fn default_tolerance() -> u8 {
     15
@@ -51,6 +52,10 @@ fn default_click_hold_ms() -> u64 {
 
 fn default_button() -> String {
     "left".to_string()
+}
+
+fn default_max_parts() -> usize {
+    world::DEFAULT_MAX_PARTS
 }
 
 /// Incoming NDJSON request line.
@@ -116,6 +121,30 @@ pub enum RequestCmd {
         jitter_ms: u64,
         #[serde(default)]
         bg: bool,
+    },
+    KeyDown {
+        key: String,
+        #[serde(default)]
+        bg: bool,
+    },
+    KeyUp {
+        key: String,
+        #[serde(default)]
+        bg: bool,
+    },
+    WorkspaceParts {
+        #[serde(default)]
+        root: Option<String>,
+        #[serde(default)]
+        center: Option<[f64; 3]>,
+        #[serde(default)]
+        radius: Option<f64>,
+        #[serde(default = "default_max_parts")]
+        max_parts: usize,
+        #[serde(default)]
+        exclude: Vec<String>,
+        #[serde(default)]
+        only_collidable: bool,
     },
     Click {
         #[serde(default)]
@@ -455,6 +484,48 @@ impl SessionBackend for LiveSession {
                 }
                 Ok(json!({ "ok": true }))
             }
+            RequestCmd::KeyDown { key, bg } => {
+                let use_bg = bg || self.force_bg;
+                let spec = input::parse_key(&key)?;
+                let window = self.maybe_focus(use_bg)?;
+                if use_bg {
+                    input::bg_key_down(&window, spec)?;
+                } else {
+                    input::key_down(spec)?;
+                }
+                Ok(json!({ "ok": true, "key": key, "down": true }))
+            }
+            RequestCmd::KeyUp { key, bg } => {
+                let use_bg = bg || self.force_bg;
+                let spec = input::parse_key(&key)?;
+                let window = self.maybe_focus(use_bg)?;
+                if use_bg {
+                    input::bg_key_up(&window, spec)?;
+                } else {
+                    input::key_up(spec)?;
+                }
+                Ok(json!({ "ok": true, "key": key, "down": false }))
+            }
+            RequestCmd::WorkspaceParts {
+                root,
+                center,
+                radius,
+                max_parts,
+                exclude,
+                only_collidable,
+            } => {
+                let query = PartsQuery {
+                    root_path: root,
+                    center: center.map(|[x, y, z]| Vec3 { x, y, z }),
+                    radius,
+                    max_parts,
+                    exclude_prefixes: exclude,
+                    only_collidable,
+                };
+                let parts =
+                    world::collect_parts(&self.memory, &self.offsets, self.data_model, &query)?;
+                serde_json::to_value(parts).map_err(|e| Error::Other(e.to_string()))
+            }
             RequestCmd::Click {
                 x,
                 y,
@@ -673,6 +744,10 @@ mod tests {
             r#"{"cmd":"shot","out":"a.png","full_window":true}"#,
             r##"{"cmd":"vision_find","color":"#ff0000","tolerance":20,"min_px":10}"##,
             r#"{"cmd":"key","key":"W","hold_ms":200,"jitter_ms":50}"#,
+            r#"{"cmd":"key_down","key":"W","bg":false}"#,
+            r#"{"cmd":"key_up","key":"W","bg":true}"#,
+            r#"{"cmd":"workspace_parts","root":"Workspace","center":[0,0,0],"radius":160,"max_parts":500,"exclude":["Workspace.Me"],"only_collidable":true}"#,
+            r#"{"cmd":"workspace_parts"}"#,
             r#"{"cmd":"click","x":-1800,"y":500,"button":"left"}"#,
             r#"{"cmd":"click","project":"Workspace.Part"}"#,
             r#"{"cmd":"move","x":10,"y":-5,"relative":true}"#,

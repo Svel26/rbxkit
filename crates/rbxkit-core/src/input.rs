@@ -369,21 +369,31 @@ fn pack_coords(x: i32, y: i32) -> isize {
     (lx | (ly << 16)) as isize
 }
 
-/// Press and hold `key` via `PostMessageW` (background mode).
-pub fn bg_key_press(window: &WindowInfo, key: KeySpec, hold_ms: u64, jitter_ms: u64) -> Result<()> {
+/// Send a background key-down event via `PostMessageW`.
+pub fn bg_key_down(window: &WindowInfo, key: KeySpec) -> Result<()> {
     post_msg(
         window,
         WM_KEYDOWN,
         usize::from(key.vk),
         key_lparam(key.scancode, key.extended, false),
-    )?;
-    std::thread::sleep(jitter_delay(hold_ms, jitter_ms));
+    )
+}
+
+/// Send a background key-up event via `PostMessageW`.
+pub fn bg_key_up(window: &WindowInfo, key: KeySpec) -> Result<()> {
     post_msg(
         window,
         WM_KEYUP,
         usize::from(key.vk),
         key_lparam(key.scancode, key.extended, true),
     )
+}
+
+/// Press and hold `key` via `PostMessageW` (background mode).
+pub fn bg_key_press(window: &WindowInfo, key: KeySpec, hold_ms: u64, jitter_ms: u64) -> Result<()> {
+    bg_key_down(window, key)?;
+    std::thread::sleep(jitter_delay(hold_ms, jitter_ms));
+    bg_key_up(window, key)
 }
 
 /// Send `WM_MOUSEMOVE` to `window` at desktop coordinates `(x, y)`.

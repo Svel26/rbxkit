@@ -16,6 +16,7 @@ with OS-level input — strictly read-only.
 - ✅ Memory-driven projection for 3D `BasePart`/`Model` (via camera CFrame) **and** 2D `GuiBase2D` (`PlayerGui`) buttons
 - ✅ OS-level input (foreground scancode `SendInput` + background `PostMessage`)
 - ✅ Zero-dependency **Python SDK** (`python/rbxkit.py`) over a persistent NDJSON `rbx session` bridge (sub-ms reads, 100+ fps DXGI, automatic re-attach)
+- ✅ 3-tier **navigation** (`python/nav.py`): reactive WASD steering, 2.5D heightfield A* grid with debug PNG export, and 3D multi-level surface graph — backed by `BasePart.CanCollide` and fast `workspace_parts` batch snapshots
 
 ## Status
 

@@ -44,5 +44,7 @@ jobs:
       - name: Release build
         run: cargo build --workspace --release
 
-      - name: Check Python syntax
-        run: python -m py_compile python/rbxkit.py scripts/toggle_ui.py scripts/ui_watcher.py scripts/grind_loop.py
+      - name: Check Python syntax and tests
+        run: |
+          python -m py_compile python/rbxkit.py python/nav.py python/test_nav.py scripts/toggle_ui.py scripts/ui_watcher.py scripts/grind_loop.py scripts/nav_demo.py
+          python -m unittest discover -s python -p "test_*.py" -v

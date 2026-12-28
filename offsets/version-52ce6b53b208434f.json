@@ -516,6 +516,10 @@
         "offset": "0xB0",
         "via": "Primitive"
       },
+      "CanCollide": {
+        "offset": "0x1BE",
+        "via": "Primitive"
+      },
       "CastShadow": "0x120",
       "CollisionGroupReplicate": "0xB8",
       "Color": "0x11C",
@@ -2592,5 +2596,5 @@
       "UVMinBound": "0xD0"
     }
   },
-  "verifiedLive": "2026-12-28 — DataModel/name/class/children chains + M1 property offsets verified against live clients: Arsenal (place 286090429), Murder Mystery 2, Super Hero Tycoon. CFrame = 36-byte rotation + position at +0x24 (BasePart prim+0xB0, Camera 0xC0, CFrameValue 0xA0). Anchored = prim+0x1B0 bit5 inverted. CanCollide not isolatable -> supported:false. Humanoid.Team not found -> supported:false. FPDH corrected World+0x290->0x28C on harness place: unique -420 property value found at 0x28C (stable across runs); 0x290 holds an unrelated field whose default -500 fooled the original dump, and it stayed -500 even after the place loaded with FPDH=-420."
+  "verifiedLive": "2026-12-28 — DataModel/name/class/children chains + M1 property offsets verified against live clients: Arsenal (place 286090429), Murder Mystery 2, Super Hero Tycoon. CFrame = 36-byte rotation + position at +0x24 (BasePart prim+0xB0, Camera 0xC0, CFrameValue 0xA0). Anchored = prim+0x1B0 bit5 inverted. CanCollide = prim+0x1BE bit1 (0x02, normal: 1=true; verified live on harness place across 9 anchored parts + 19 R15 character/accessory parts; bit0=0x01 at prim+0x1BE also tracks Anchored). Humanoid.Team not found -> supported:false. FPDH corrected World+0x290->0x28C on harness place: unique -420 property value found at 0x28C (stable across runs); 0x290 holds an unrelated field whose default -500 fooled the original dump, and it stayed -500 even after the place loaded with FPDH=-420."
 }

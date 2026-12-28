@@ -20,6 +20,7 @@
 //!   at `+0x24`.
 //! - `BasePart.Color` = u8×3 (0..255) → `{r,g,b}` floats ÷255.
 //! - `BasePart.Anchored` = `(prim[0x1B0] & 0x20) == 0` (bit inverted).
+//! - `BasePart.CanCollide` = `(prim[0x1BE] & 0x02) != 0` (verified live on harness place).
 //! - `BasePart.Material` = u16 sparse enum at prim+0x256.
 //! - `Camera.FieldOfView` = f32 stored in **radians** → reported in degrees.
 //! - `Player.UserId` = u64; `Player.Neutral` = u8 flag.
@@ -259,6 +260,11 @@ const BASE_PART_SUBCLASSES: &[&str] = &[
     "SpawnLocation",
 ];
 
+/// Returns `true` if `class` is `BasePart` or one of its known subclasses.
+pub fn is_base_part_class(class: &str) -> bool {
+    class == "BasePart" || BASE_PART_SUBCLASSES.contains(&class)
+}
+
 /// Concrete `GuiObject` subclasses that inherit `GuiObject` and `GuiBase2D`
 /// properties (`Visible`, `Active`, `AbsolutePosition`, `AbsoluteSize`, ...).
 const GUI_OBJECT_SUBCLASSES: &[&str] = &[
@@ -350,6 +356,8 @@ enum ValueSpec {
     BoolByte,
     /// `BasePart.Anchored`: u64 flag word, bit 5 inverted (verified layout).
     AnchoredBit,
+    /// `BasePart.CanCollide`: u8 `PrimitiveFlags`, bit 1 normal (`0x02`, verified live).
+    CanCollideBit,
     /// u8×3 color scaled to 0..1 (`BasePart.Color`).
     Color3U8,
     /// 3×f32 color, used as-is (`Lighting.Ambient` & co, `Color3Value`).
@@ -373,7 +381,7 @@ impl ValueSpec {
             ValueSpec::Float32 | ValueSpec::FieldOfView => "float",
             ValueSpec::Float64 => "number",
             ValueSpec::Int64 | ValueSpec::UInt64 => "int",
-            ValueSpec::BoolByte | ValueSpec::AnchoredBit => "bool",
+            ValueSpec::BoolByte | ValueSpec::AnchoredBit | ValueSpec::CanCollideBit => "bool",
             ValueSpec::Color3U8 | ValueSpec::Color3F32 => "Color3",
             ValueSpec::Vector2F32 => "Vector2",
             ValueSpec::Vector3F32 => "Vector3",
@@ -414,6 +422,7 @@ fn value_spec(class: &str, property: &str) -> Option<ValueSpec> {
         ("BasePart", "Color") => ValueSpec::Color3U8,
         ("BasePart", "Transparency") => ValueSpec::Float32,
         ("BasePart", "Anchored") => ValueSpec::AnchoredBit,
+        ("BasePart", "CanCollide") => ValueSpec::CanCollideBit,
         ("BasePart", "Material") => ValueSpec::Material,
         // Humanoid
         ("Humanoid", "Health" | "MaxHealth" | "WalkSpeed" | "JumpPower") => ValueSpec::Float32,
@@ -532,6 +541,7 @@ fn read_value<R: MemReader>(
         ValueSpec::UInt64 => Value::from(mem.read_u64(addr)?),
         ValueSpec::BoolByte => Value::Bool(u8_at(mem, addr)? != 0),
         ValueSpec::AnchoredBit => Value::Bool((mem.read_u64(addr)? & 0x20) == 0),
+        ValueSpec::CanCollideBit => Value::Bool((u8_at(mem, addr)? & 0x02) != 0),
         ValueSpec::Color3U8 => {
             let bytes = read_array::<3, _>(mem, addr)?;
             color3_json(bytes[0], bytes[1], bytes[2])
@@ -868,6 +878,13 @@ mod tests {
             "Anchored".into(),
             PropertyOffset::Via {
                 offset: 0x1B0,
+                via: "Primitive".into(),
+            },
+        );
+        base_part.insert(
+            "CanCollide".into(),
+            PropertyOffset::Via {
+                offset: 0x1BE,
                 via: "Primitive".into(),
             },
         );
@@ -1209,6 +1226,37 @@ mod tests {
     }
 
     #[test]
+    fn can_collide_bit_decodes_both_states() {
+        let mut fx = fixture();
+        // Bit 1 clear → CanCollide == false.
+        fx.mem.set_u8(fx.prim + 0x1BE, 0x3D);
+        let result = get(
+            &fx.mem,
+            &fx.offsets,
+            fx.data_model,
+            "Workspace.Baseplate",
+            "CanCollide",
+        )
+        .unwrap();
+        let (ty, value) = supported_value(result);
+        assert_eq!(ty, "bool");
+        assert!(!value.as_bool().unwrap());
+
+        // Bit 1 set → CanCollide == true.
+        fx.mem.set_u8(fx.prim + 0x1BE, 0x3F);
+        let result = get(
+            &fx.mem,
+            &fx.offsets,
+            fx.data_model,
+            "Workspace.Baseplate",
+            "CanCollide",
+        )
+        .unwrap();
+        let (_, value) = supported_value(result);
+        assert!(value.as_bool().unwrap());
+    }
+
+    #[test]
     fn material_enum_known_and_unknown() {
         let mut fx = fixture();
         let result = get(
@@ -1292,13 +1340,13 @@ mod tests {
     #[test]
     fn unsupported_properties_report_exactly_three_keys() {
         let fx = fixture();
-        // CanCollide has no offset in the file (final probe verdict).
+        // Archivable has no offset in the file.
         let result = get(
             &fx.mem,
             &fx.offsets,
             fx.data_model,
             "Workspace.Baseplate",
-            "CanCollide",
+            "Archivable",
         )
         .unwrap();
         assert!(matches!(result, GetResult::Unsupported { .. }));
@@ -1364,7 +1412,7 @@ mod tests {
         // Via anchors and undecoded properties → no spec.
         assert!(value_spec("BasePart", "Primitive").is_none());
         assert!(value_spec("Workspace", "World").is_none());
-        assert!(value_spec("BasePart", "CanCollide").is_none());
+        assert!(value_spec("BasePart", "Archivable").is_none());
         // Colliding property names on unrelated classes must NOT match.
         assert!(value_spec("BillboardGui", "Size").is_none());
         assert!(value_spec("BlurEffect", "Size").is_none());

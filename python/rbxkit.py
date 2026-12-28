@@ -65,6 +65,7 @@ class RbxClient:
             self._args.append("--bg")
         self._proc: subprocess.Popen[str] | None = None
         self._next_id = 1
+        self._held_keys: dict[str, bool] = {}
 
     def __enter__(self) -> "RbxClient":
         self.start()
@@ -87,6 +88,7 @@ class RbxClient:
         )
 
     def close(self) -> None:
+        self.release_all_keys()
         proc = self._proc
         if proc is None:
             return
@@ -161,6 +163,26 @@ class RbxClient:
     def project(self, path: str) -> dict[str, Any]:
         return self.call("project", path=path)
 
+    def workspace_parts(
+        self,
+        root: str | None = None,
+        center: tuple[float, float, float] | list[float] | None = None,
+        radius: float | None = None,
+        max_parts: int = 2000,
+        exclude: list[str] | None = None,
+        only_collidable: bool = False,
+    ) -> list[dict[str, Any]]:
+        center_list = [float(center[0]), float(center[1]), float(center[2])] if center else None
+        return self.call(
+            "workspace_parts",
+            root=root,
+            center=center_list,
+            radius=radius,
+            max_parts=max_parts,
+            exclude=list(exclude) if exclude else [],
+            only_collidable=only_collidable,
+        )
+
     # ---- Vision ----
 
     def shot(self, out: str = "shot.png", full_window: bool = False) -> dict[str, Any]:
@@ -204,6 +226,27 @@ class RbxClient:
         bg: bool = False,
     ) -> None:
         self.call("key", key=name, hold_ms=hold_ms, jitter_ms=jitter_ms, bg=bg)
+
+    def key_down(self, name: str, bg: bool = False) -> None:
+        norm = name.strip().upper()
+        self.call("key_down", key=name, bg=bg)
+        self._held_keys[norm] = bg
+
+    def key_up(self, name: str, bg: bool = False) -> None:
+        norm = name.strip().upper()
+        self._held_keys.pop(norm, None)
+        self.call("key_up", key=name, bg=bg)
+
+    def release_all_keys(self) -> None:
+        held = list(self._held_keys.items())
+        self._held_keys.clear()
+        if not held or self._proc is None or self._proc.poll() is not None:
+            return
+        for name, bg in held:
+            try:
+                self.call("key_up", key=name, bg=bg)
+            except Exception:
+                pass
 
     def click(
         self,
