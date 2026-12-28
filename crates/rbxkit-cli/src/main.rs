@@ -3,9 +3,9 @@
 //! Exit codes (docs/DEVELOPMENT.md): `0` ok, `1` runtime, `2` attach,
 //! `3` offsets, `4` bad arguments (clap usage errors).
 //!
-//! M0 surface: `rbx attach`, `rbx tree`. M1 adds `get` + `watch`; later
-//! milestones add `shot`, `vision`, `project`, `input`, `offsets`, `run`
-//! (AGENTS.md).
+//! M0 surface: `rbx attach`, `rbx tree`. M1 adds `get`, `watch` and
+//! `offsets update`; later milestones add `shot`, `vision`, `project`,
+//! `input`, `run` (AGENTS.md).
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,7 +20,9 @@ use rbxkit_core::attach::{self, Attachment, WindowInfo};
 use rbxkit_core::datamodel::{self, TreeOptions};
 use rbxkit_core::error::{Error, Result};
 use rbxkit_core::memory::Memory;
-use rbxkit_core::offsets::{self as offsets_loader, Offsets};
+use rbxkit_core::offsets::{
+    self as offsets_loader, DataModelSection, InstanceSection, OffsetFile, Offsets,
+};
 use rbxkit_core::props::{self, GetResult};
 use rbxkit_core::time::{utc_now_rfc3339, Timer};
 use rbxkit_core::watch::{self, WatchEvent, WatchOptions, WatchSpec};
@@ -119,6 +121,38 @@ enum Command {
         #[arg(long)]
         ndjson: bool,
         /// Offset-file directory override (else $RBXKIT_OFFSETS_DIR, ./offsets, <exe>/offsets)
+        #[arg(long)]
+        offsets: Option<PathBuf>,
+    },
+    /// Manage offset files
+    Offsets {
+        #[command(subcommand)]
+        command: OffsetsCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum OffsetsCommand {
+    /// Fetch fresh offsets for a client version and merge them into
+    /// offsets/<clientVersion>.json
+    ///
+    /// Sources, in order: theo (`offsets.imtheo.lol`), then the rbxoffsets
+    /// verified tier. Existing entries in the file's `properties` section
+    /// are never overwritten — they may encode decoder access patterns
+    /// (`Via` chains) or live-verified values the dumps don't carry. Dump
+    /// entries are added only where the file has none yet.
+    Update {
+        /// Client version to update (default: the running client's)
+        #[arg(long)]
+        version: Option<String>,
+        /// Target a specific Roblox PID (default: the only one found)
+        #[arg(long)]
+        pid: Option<u32>,
+        /// Compute and report the merge without writing the file
+        #[arg(long)]
+        dry_run: bool,
+        /// Offset-file directory to write to (default: where the file was
+        /// found, else ./offsets)
         #[arg(long)]
         offsets: Option<PathBuf>,
     },
@@ -232,6 +266,14 @@ fn run(cli: Cli) -> Result<()> {
             ndjson,
             offsets,
         } => cmd_watch(paths, tree, hz, duration, pid, ndjson, offsets),
+        Command::Offsets { command } => match command {
+            OffsetsCommand::Update {
+                version,
+                pid,
+                dry_run,
+                offsets,
+            } => cmd_offsets_update(version, pid, dry_run, offsets),
+        },
     }
 }
 
@@ -636,4 +678,221 @@ fn print_watch_event(event: &WatchEvent, ndjson: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+// ---- rbx offsets update ----
+
+/// theo first (the preferred source), then the rbxoffsets verified tier —
+/// theo 404s for many recent clients, and its dumps are narrower.
+const THEO_URL: &str = "https://offsets.imtheo.lol";
+const RBXOFFSETS_URL: &str = "https://www.rbxoffsets.com/api/v1/windows/offsets";
+
+fn cmd_offsets_update(
+    version: Option<String>,
+    pid: Option<u32>,
+    dry_run: bool,
+    offsets_dir: Option<PathBuf>,
+) -> Result<()> {
+    // 1. Resolve the client version (running client unless overridden).
+    let client_version = match version {
+        Some(version) => version,
+        None => {
+            let attachment = Attachment::attach(pid)?;
+            attachment.client_version.clone()
+        }
+    };
+
+    // 2. Resolve the target directory and the existing file.
+    let target_dir = match offsets_dir {
+        Some(dir) => dir,
+        None => match offsets_loader::locate(None, &client_version) {
+            Some(path) => path
+                .parent()
+                .unwrap_or(std::path::Path::new("."))
+                .to_path_buf(),
+            None => PathBuf::from("offsets"),
+        },
+    };
+    let path = target_dir.join(format!("{client_version}.json"));
+    let created = !path.is_file();
+    let malformed = |message: String| Error::OffsetsMalformed {
+        path: path.clone(),
+        message,
+    };
+
+    // 3. Fetch: theo first, rbxoffsets verified fallback.
+    let theo_url = format!("{THEO_URL}/{client_version}/offsets.json");
+    let rbx_url = format!("{RBXOFFSETS_URL}/{client_version}/verified/offsets.json");
+    let (source_url, body, theo_note) = match fetch_text(&theo_url) {
+        Ok(body) => (theo_url, body, None),
+        Err(theo_err) => match fetch_text(&rbx_url) {
+            Ok(body) => (rbx_url, body, Some(theo_err)),
+            Err(rbx_err) => {
+                return Err(Error::Other(format!(
+                    "both offset sources failed:\n  {theo_url}: {theo_err}\n  {rbx_url}: {rbx_err}"
+                )))
+            }
+        },
+    };
+
+    // 4. Parse the dump, then merge it into the existing file (or build a
+    //    fresh one when the version has no file yet).
+    let dump = offsets_loader::parse_dump(&body, &source_url)?;
+    let mut file = if created {
+        OffsetFile {
+            client_version: client_version.clone(),
+            client_display_version: dump.client_display_version.clone(),
+            platform: dump.platform.clone(),
+            source: Some(source_url.clone()),
+            retrieved_at: Some(today()),
+            checksum: None,
+            instance: InstanceSection {
+                children_container: dump
+                    .instance
+                    .children_container
+                    .ok_or_else(|| malformed("dump has no Instance.ChildrenStart".into()))?,
+                name: dump
+                    .instance
+                    .name
+                    .ok_or_else(|| malformed("dump has no Instance.NameContainer".into()))?,
+                name_field: dump.instance.name_field.unwrap_or(0),
+                class_descriptor: dump
+                    .instance
+                    .class_descriptor
+                    .ok_or_else(|| malformed("dump has no Instance.ClassDescriptor".into()))?,
+                class_name_field: dump.instance.class_name_field.unwrap_or(8),
+                parent: dump.instance.parent,
+            },
+            datamodel: if dump.datamodel.is_empty() {
+                None
+            } else {
+                Some(DataModelSection {
+                    fake_data_model_pointer: dump.datamodel.fake_data_model_pointer,
+                    fake_data_model_to_data_model: dump.datamodel.fake_data_model_to_data_model,
+                    creator_id: dump.datamodel.creator_id,
+                    game_id: dump.datamodel.game_id,
+                    place_id: dump.datamodel.place_id,
+                    place_version: dump.datamodel.place_version,
+                })
+            },
+            properties: Default::default(),
+            extra: Default::default(),
+        }
+    } else {
+        let text = std::fs::read_to_string(&path).map_err(|e| malformed(e.to_string()))?;
+        serde_json::from_str::<OffsetFile>(&text).map_err(|e| malformed(e.to_string()))?
+    };
+    let report = offsets_loader::merge(&mut file, &dump);
+
+    // 5. Provenance refresh (the fetch happened, so record it).
+    file.client_version = client_version.clone();
+    file.source = Some(source_url.clone());
+    file.retrieved_at = Some(today());
+    if dump.client_display_version.is_some() {
+        file.client_display_version = dump.client_display_version.clone();
+    }
+    if dump.platform.is_some() {
+        file.platform = dump.platform.clone();
+    }
+
+    // 6. Summary.
+    println!("rbx offsets update — {client_version}");
+    println!("source:     {source_url}");
+    if let Some(note) = &theo_note {
+        println!("note:       theo failed ({note}); used the rbxoffsets fallback");
+    }
+    if created {
+        println!(
+            "properties: {} total (fresh file, all from dump)",
+            report.total
+        );
+    } else {
+        let instance_changes: Vec<&str> = report
+            .changed_fields
+            .iter()
+            .filter(|field| field.starts_with("instance."))
+            .map(String::as_str)
+            .collect();
+        let datamodel_changes: Vec<&str> = report
+            .changed_fields
+            .iter()
+            .filter(|field| field.starts_with("datamodel."))
+            .map(String::as_str)
+            .collect();
+        println!(
+            "instance:   {}",
+            if instance_changes.is_empty() {
+                "unchanged".to_string()
+            } else {
+                instance_changes.join("; ")
+            }
+        );
+        println!(
+            "datamodel:  {}",
+            if datamodel_changes.is_empty() {
+                "unchanged".to_string()
+            } else {
+                datamodel_changes.join("; ")
+            }
+        );
+        println!(
+            "properties: {} total — {} added from dump, {} kept as-is (file encodings preserved)",
+            report.total,
+            report.added.len(),
+            report.kept
+        );
+        if !report.added.is_empty() {
+            let mut classes: Vec<&str> = report
+                .added
+                .iter()
+                .map(|(class, _)| class.as_str())
+                .collect();
+            classes.sort_unstable();
+            classes.dedup();
+            let preview: Vec<&str> = classes.iter().copied().take(8).collect();
+            let more = classes.len().saturating_sub(preview.len());
+            let more = if more > 0 {
+                format!(" (+{more} more)")
+            } else {
+                String::new()
+            };
+            println!("  new classes: {}{more}", preview.join(", "));
+        }
+    }
+    if dry_run {
+        println!("would write: {}", path.display());
+        return Ok(());
+    }
+
+    // 7. Write.
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| Error::Other(e.to_string()))?;
+    }
+    let text = serde_json::to_string_pretty(&file).map_err(|e| Error::Other(e.to_string()))?;
+    std::fs::write(&path, format!("{text}\n")).map_err(|e| Error::Other(e.to_string()))?;
+    println!("wrote:      {}", path.display());
+    Ok(())
+}
+
+/// GET `url`, returning the body on HTTP 2xx or a human-readable failure
+/// description otherwise.
+fn fetch_text(url: &str) -> std::result::Result<String, String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(20)))
+        .build()
+        .into();
+    let describe = |error: ureq::Error| match error {
+        ureq::Error::StatusCode(code) => format!("HTTP {code}"),
+        other => format!("{other}"),
+    };
+    let mut response = agent.get(url).call().map_err(describe)?;
+    response.body_mut().read_to_string().map_err(|e| match e {
+        ureq::Error::StatusCode(code) => format!("HTTP {code}"),
+        other => format!("{other}"),
+    })
+}
+
+/// `YYYY-MM-DD` (UTC) for the `retrievedAt` provenance field.
+fn today() -> String {
+    utc_now_rfc3339().chars().take(10).collect()
 }
