@@ -25,12 +25,6 @@ fn u8_at(mem: &Memory, addr: u64) -> Option<u8> {
     Some(b[0])
 }
 
-fn u32_at(mem: &Memory, addr: u64) -> Option<u32> {
-    let mut b = [0u8; 4];
-    mem.read_bytes(addr, &mut b).ok()?;
-    Some(u32::from_le_bytes(b))
-}
-
 fn f32_at(mem: &Memory, addr: u64) -> Option<f32> {
     let mut b = [0u8; 4];
     mem.read_bytes(addr, &mut b).ok()?;
@@ -44,7 +38,11 @@ fn f64_at(mem: &Memory, addr: u64) -> Option<f64> {
 }
 
 fn vec3_at(mem: &Memory, addr: u64) -> Option<[f32; 3]> {
-    Some([f32_at(mem, addr)?, f32_at(mem, addr + 4)?, f32_at(mem, addr + 8)?])
+    Some([
+        f32_at(mem, addr)?,
+        f32_at(mem, addr + 4)?,
+        f32_at(mem, addr + 8)?,
+    ])
 }
 
 fn fmt_vec(v: [f32; 3]) -> String {
@@ -53,7 +51,7 @@ fn fmt_vec(v: [f32; 3]) -> String {
 
 fn ptr(mem: &Memory, addr: u64) -> Option<u64> {
     let v = mem.read_u64(addr).ok()?;
-    if v >= 0x1000 && v < 0x0001_0000_0000_0000 {
+    if (0x1000..0x0001_0000_0000_0000).contains(&v) {
         Some(v)
     } else {
         None
@@ -74,10 +72,20 @@ fn hexdump(mem: &Memory, addr: u64, len: usize) -> String {
         let mut buf = vec![0u8; n];
         match mem.read_bytes(addr + off as u64, &mut buf) {
             Ok(()) => {
-                let hex: String = buf.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ");
+                let hex: String = buf
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
                 let ascii: String = buf
                     .iter()
-                    .map(|b| if b.is_ascii_graphic() { *b as char } else { '.' })
+                    .map(|b| {
+                        if b.is_ascii_graphic() {
+                            *b as char
+                        } else {
+                            '.'
+                        }
+                    })
                     .collect();
                 out.push_str(&format!("  +{off:#04x}: {hex:<24} {ascii}\n"));
             }
@@ -90,7 +98,11 @@ fn hexdump(mem: &Memory, addr: u64, len: usize) -> String {
 
 /// Check whether a 3x3 matrix at `addr` (rows at +0, +12, +24) is orthonormal.
 fn ortho_ok(mem: &Memory, addr: u64) -> Option<(f32, f32, f32)> {
-    let rows = [vec3_at(mem, addr)?, vec3_at(mem, addr + 12)?, vec3_at(mem, addr + 24)?];
+    let rows = [
+        vec3_at(mem, addr)?,
+        vec3_at(mem, addr + 12)?,
+        vec3_at(mem, addr + 24)?,
+    ];
     let lens: Vec<f32> = rows
         .iter()
         .map(|r| (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]).sqrt())
@@ -190,7 +202,10 @@ fn main() {
 
     // ---- 1. Primitive layout ----
     if let Some(part) = parts.first().copied() {
-        println!("\n=== Primitive (part {} ) ===", describe(&mem, &offsets, part));
+        println!(
+            "\n=== Primitive (part {} ) ===",
+            describe(&mem, &offsets, part)
+        );
         if let Some(p) = ptr(&mem, part + 0x178) {
             println!("[part+0x178] = {p:#x}");
             let owner = mem.read_u64(p + 0x220).ok();
@@ -204,10 +219,14 @@ fn main() {
             // Size via HRP oracle
             if let Some(h) = hrp {
                 if let Some(q) = ptr(&mem, h + 0x178) {
-                    println!("  HRP primitive [hrp+0x178] = {q:#x}; owner ok? {:?}", mem.read_u64(q + 0x220).ok() == Some(h));
+                    println!(
+                        "  HRP primitive [hrp+0x178] = {q:#x}; owner ok? {:?}",
+                        mem.read_u64(q + 0x220).ok() == Some(h)
+                    );
                     for off in (0x100..0x280).step_by(4) {
                         if let Some(v) = vec3_at(&mem, q + off as u64) {
-                            let in_range = v.iter().all(|c| c.is_finite() && (0.05..200.0).contains(c));
+                            let in_range =
+                                v.iter().all(|c| c.is_finite() && (0.05..200.0).contains(c));
                             if in_range {
                                 println!("  Size candidate @{off:#x} = {}", fmt_vec(v));
                             }
@@ -232,16 +251,22 @@ fn main() {
     // ---- 1b. Position via camera oracle ----
     if let (Some(cam), Some(h)) = (camera, hrp) {
         let cam_pos = vec3_at(&mem, cam + 0xE4);
-        println!("\n=== Primitive Position (camera @ {} ) ===", cam_pos.map(fmt_vec).unwrap_or_default());
+        println!(
+            "\n=== Primitive Position (camera @ {} ) ===",
+            cam_pos.map(fmt_vec).unwrap_or_default()
+        );
         if let Some(q) = ptr(&mem, h + 0x178) {
             for off in (0x80..0x280).step_by(4) {
                 if let Some(v) = vec3_at(&mem, q + off as u64) {
                     if let Some(cp) = cam_pos {
-                        let d = [
-                            (v[0] - cp[0]).powi(2) + (v[1] - cp[1]).powi(2) + (v[2] - cp[2]).powi(2),
-                        ][0];
+                        let d = [(v[0] - cp[0]).powi(2)
+                            + (v[1] - cp[1]).powi(2)
+                            + (v[2] - cp[2]).powi(2)][0];
                         if d.is_finite() && d < 2500.0 && v.iter().all(|c| c.abs() < 100_000.0) {
-                            println!("  Position candidate @{off:#x} = {} (dist² to cam = {d:.1})", fmt_vec(v));
+                            println!(
+                                "  Position candidate @{off:#x} = {} (dist² to cam = {d:.1})",
+                                fmt_vec(v)
+                            );
                         }
                     }
                 }
@@ -254,7 +279,9 @@ fn main() {
         println!("\n=== World scan ===");
         let mut hits = 0;
         for off in (0..0x2000).step_by(8) {
-            let Some(p) = ptr(&mem, ws + off) else { continue };
+            let Some(p) = ptr(&mem, ws + off) else {
+                continue;
+            };
             for sub in (0..0x400).step_by(4) {
                 if let Some(g) = f32_at(&mem, p + sub as u64) {
                     if g.is_finite() && (150.0..260.0).contains(&g) {
@@ -324,7 +351,10 @@ fn main() {
 
     // ---- 4. StringValue storage ----
     if let Some(a) = sv_ok {
-        println!("\n=== StringValue (inline SSO ok) {} ===", describe(&mem, &offsets, a));
+        println!(
+            "\n=== StringValue (inline SSO ok) {} ===",
+            describe(&mem, &offsets, a)
+        );
         println!("{}", hexdump(&mem, a + 0xA0, 0x20));
     }
     if let Some(a) = sv_fail {
@@ -346,10 +376,7 @@ fn main() {
 
     // ---- 5. CFrameValue ----
     if let Some(a) = cfv {
-        println!(
-            "\n=== CFrameValue {} ===",
-            describe(&mem, &offsets, a)
-        );
+        println!("\n=== CFrameValue {} ===", describe(&mem, &offsets, a));
         println!("{}", hexdump(&mem, a + 0xA0, 0x50));
         for off in (0xA0..0xC0).step_by(4) {
             if let Some((d01, d02, d12)) = ortho_ok(&mem, a + off) {
@@ -401,7 +428,10 @@ fn main() {
         // Team candidates
         for off in [0x2E0u64, 0x310, 0x2D8, 0x308] {
             match ptr(&mem, pl + off) {
-                Some(t) => println!("  Team candidate @{off:#x} -> {}", describe(&mem, &offsets, t)),
+                Some(t) => println!(
+                    "  Team candidate @{off:#x} -> {}",
+                    describe(&mem, &offsets, t)
+                ),
                 None => println!("  Team candidate @{off:#x} = null"),
             }
         }
@@ -409,9 +439,16 @@ fn main() {
 
     // ---- 7. Humanoid byte cluster ----
     if let Some(h) = humanoids.first().copied() {
-        println!("\n=== Humanoid byte cluster {} ===", describe(&mem, &offsets, h));
+        println!(
+            "\n=== Humanoid byte cluster {} ===",
+            describe(&mem, &offsets, h)
+        );
         let row = (0x1CD..0x1DC)
-            .map(|o| u8_at(&mem, h + o).map(|b| format!("{b:02x}")).unwrap_or_else(|| "??".into()))
+            .map(|o| {
+                u8_at(&mem, h + o)
+                    .map(|b| format!("{b:02x}"))
+                    .unwrap_or_else(|| "??".into())
+            })
             .collect::<Vec<_>>()
             .join(" ");
         println!("  0x1CD..0x1DC: {row}");

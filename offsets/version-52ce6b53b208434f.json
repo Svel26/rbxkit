@@ -4,7 +4,7 @@
   "platform": "windows-x64",
   "source": "https://www.rbxoffsets.com/ (verified tier, dumped 2026-12-24)",
   "retrievedAt": "2026-12-28",
-  "verifiedLive": "2026-12-28 — DataModel chain, name/class/children chains verified against a live client (placeId round-trip)",
+  "verifiedLive": "2026-12-28 — DataModel/name/class/children chains + M1 property offsets verified against live clients: Arsenal (place 286090429), Murder Mystery 2, Super Hero Tycoon. CFrame = 36-byte rotation + position at +0x24 (BasePart prim+0xB0, Camera 0xC0, CFrameValue 0xA0). Anchored = prim+0x1B0 bit5 inverted. CanCollide not isolatable -> supported:false. Humanoid.Team not found -> supported:false.",
   "instance": {
     "children_container": "0x70",
     "name": "0x68",
@@ -20,5 +20,66 @@
     "game_id": "0x1a0",
     "place_id": "0x1a8",
     "place_version": "0x1c4"
+  },
+  "properties": {
+    "BasePart": {
+      "Transparency": "0x118",
+      "Color": "0x11C",
+      "Reflectance": "0xF4",
+      "AudioCanCollide": "0x11F",
+      "CastShadow": "0x120",
+      "Locked": "0x121",
+      "Massless": "0x122",
+      "Primitive": "0x178",
+      "CFrame": { "offset": "0xB0", "via": "Primitive" },
+      "Position": { "offset": "0xD4", "via": "Primitive" },
+      "Rotation": { "offset": "0xB0", "via": "Primitive" },
+      "Size": { "offset": "0x1C4", "via": "Primitive" },
+      "Material": { "offset": "0x256", "via": "Primitive" },
+      "Anchored": { "offset": "0x1B0", "via": "Primitive" }
+    },
+    "Humanoid": {
+      "Health": "0x184",
+      "MaxHealth": "0x1A0",
+      "JumpPower": "0x19C",
+      "WalkSpeed": "0x1C8"
+    },
+    "Player": {
+      "UserId": "0xB8",
+      "Character": "0x2D0",
+      "Team": "0x310",
+      "Neutral": "0x409"
+    },
+    "Team": {
+      "TeamColor": "0xA0",
+      "Score": "0x9C",
+      "ChildOrder": "0x98"
+    },
+    "Camera": {
+      "CFrame": "0xC0",
+      "Position": "0xE4",
+      "Rotation": "0xC0",
+      "FieldOfView": "0x128",
+      "CameraType": "0x120"
+    },
+    "Workspace": {
+      "CurrentCamera": "0x4D0",
+      "DistributedGameTime": "0x4F0",
+      "World": "0x430",
+      "FallenPartsDestroyHeight": { "offset": "0x290", "via": "World" }
+    },
+    "Lighting": {
+      "Ambient": "0xB8",
+      "Brightness": "0x104",
+      "OutdoorAmbient": "0xE8"
+    },
+    "StringValue": { "Value": "0xA0" },
+    "NumberValue": { "Value": "0xA0" },
+    "BoolValue": { "Value": "0xA0" },
+    "Vector3Value": { "Value": "0xA0" },
+    "Color3Value": { "Value": "0xA0" },
+    "ObjectValue": { "Value": "0xA0" },
+    "CFrameValue": { "Value": "0xA0" },
+    "IntValue": { "Value": "0xA0" }
   }
 }

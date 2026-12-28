@@ -51,7 +51,11 @@ fn f64_at(mem: &Memory, addr: u64) -> Option<f64> {
 }
 
 fn vec3_at(mem: &Memory, addr: u64) -> Option<[f32; 3]> {
-    Some([f32_at(mem, addr)?, f32_at(mem, addr + 4)?, f32_at(mem, addr + 8)?])
+    Some([
+        f32_at(mem, addr)?,
+        f32_at(mem, addr + 4)?,
+        f32_at(mem, addr + 8)?,
+    ])
 }
 
 fn fmt_vec(v: [f32; 3]) -> String {
@@ -61,7 +65,7 @@ fn fmt_vec(v: [f32; 3]) -> String {
 fn ptr(mem: &Memory, addr: u64) -> Option<u64> {
     let v = mem.read_u64(addr).ok()?;
     // User-mode x64 pointers live below 2^48; anything else is garbage.
-    if v >= 0x1000 && v < 0x0001_0000_0000_0000 {
+    if (0x1000..0x0001_0000_0000_0000).contains(&v) {
         Some(v)
     } else {
         None
@@ -98,7 +102,9 @@ fn ortho_report(mem: &Memory, base: u64) -> String {
 }
 
 fn main() {
-    let att = Attachment::attach(None).expect("attach");
+    // Optional PID argument: `cargo run -p rbxkit-core --example probe7 -- <pid>`
+    let pid: Option<u32> = std::env::args().nth(1).and_then(|a| a.parse().ok());
+    let att = Attachment::attach(pid).expect("attach");
     let mem = Memory::new(att.handle());
     let file =
         rbxkit_core::offsets::load(None, &att.client_version).expect("offset file for client");
@@ -186,7 +192,10 @@ fn main() {
                 println!("Primitive: [part+{off:#x}] -> {p:#x} (owner back-pointer OK)");
                 println!("Rotation@0xB0 (theo):\n{}", ortho_report(&mem, p + 0xB0));
                 println!("Position@0xD4 = {:?}", vec3_at(&mem, p + 0xD4).map(fmt_vec));
-                println!("Size@0x1C4     = {:?}", vec3_at(&mem, p + 0x1C4).map(fmt_vec));
+                println!(
+                    "Size@0x1C4     = {:?}",
+                    vec3_at(&mem, p + 0x1C4).map(fmt_vec)
+                );
                 println!(
                     "Material@0x24E u8={:?}  (as f32: {:?})",
                     u8_at(&mem, p + 0x24E),
@@ -221,13 +230,22 @@ fn main() {
     // ---- B. Camera ----
     if let Some(cam) = get("Camera") {
         println!("\n=== Camera {} ===", describe(&mem, &offsets, cam));
-        println!("Position@0xE4 = {:?}", vec3_at(&mem, cam + 0xE4).map(fmt_vec));
+        println!(
+            "Position@0xE4 = {:?}",
+            vec3_at(&mem, cam + 0xE4).map(fmt_vec)
+        );
         println!("Rotation@0xC0 (theo):\n{}", ortho_report(&mem, cam + 0xC0));
-        println!("Focus@0xF0    = {:?}", vec3_at(&mem, cam + 0xF0).map(fmt_vec));
+        println!(
+            "Focus@0xF0    = {:?}",
+            vec3_at(&mem, cam + 0xF0).map(fmt_vec)
+        );
         println!("FieldOfView@0x128 (theo) = {:?}", f32_at(&mem, cam + 0x128));
         println!("CameraType@0x120 (theo)  = {:?}", u32_at(&mem, cam + 0x120));
         if let Some(subj) = ptr(&mem, cam + 0xB0) {
-            println!("CameraSubject@0xB0     = {}", describe(&mem, &offsets, subj));
+            println!(
+                "CameraSubject@0xB0     = {}",
+                describe(&mem, &offsets, subj)
+            );
         } else {
             println!("CameraSubject@0xB0     = null");
         }
@@ -235,10 +253,7 @@ fn main() {
 
     // ---- C. Humanoid ----
     if let Some(hum) = get("Humanoid") {
-        println!(
-            "\n=== Humanoid {} ===",
-            describe(&mem, &offsets, hum)
-        );
+        println!("\n=== Humanoid {} ===", describe(&mem, &offsets, hum));
         println!(
             "Health@0x184={:?}  MaxHealth@0x1A0={:?}  WalkSpeed@0x1C8={:?}  JumpPower@0x19C(theo)={:?}  JumpHeight@0x198={:?}  HipHeight@0x188={:?}",
             f32_at(&mem, hum + 0x184),
@@ -264,10 +279,7 @@ fn main() {
 
     // ---- D. Lighting ----
     if let Some(lit) = get("Lighting") {
-        println!(
-            "\n=== Lighting {} ===",
-            describe(&mem, &offsets, lit)
-        );
+        println!("\n=== Lighting {} ===", describe(&mem, &offsets, lit));
         println!(
             "ClockTime@0xB0(theo)={:?}  Brightness@0x104={:?}  GlobalShadows@0x134={:?}",
             f32_at(&mem, lit + 0xB0),
@@ -351,17 +363,18 @@ fn main() {
             .collect()
     };
     for pl in players.iter().take(2) {
-        println!(
-            "\n=== Player {} ===",
-            describe(&mem, &offsets, *pl)
-        );
+        println!("\n=== Player {} ===", describe(&mem, &offsets, *pl));
         println!(
             "UserId@0xB8(theo) u32={:?} u64={:?}   LocalPlayer@0x118={:?}",
             u32_at(&mem, *pl + 0xB8),
             mem.read_u64(*pl + 0xB8).ok(),
             u8_at(&mem, *pl + 0x118)
         );
-        println!("Neutral@0x409={:?}  RespawnTime@0x138={:?}", u8_at(&mem, *pl + 0x409), f32_at(&mem, *pl + 0x138));
+        println!(
+            "Neutral@0x409={:?}  RespawnTime@0x138={:?}",
+            u8_at(&mem, *pl + 0x409),
+            f32_at(&mem, *pl + 0x138)
+        );
         if let Some(team) = ptr(&mem, *pl + 0x2E0) {
             println!("Team@0x2E0(theo)      = {}", describe(&mem, &offsets, team));
         } else {
@@ -388,22 +401,19 @@ fn main() {
 
     // ---- G. Value* ----
     println!("\n=== Value* (.Value @ +0xA0) ===");
-    for (cls, addr) in found
-        .iter()
-        .filter(|(c, _)| {
-            c.starts_with("Value")
-                || matches!(
-                    c.as_str(),
-                    "IntValue"
-                        | "StringValue"
-                        | "NumberValue"
-                        | "Vector3Value"
-                        | "BoolValue"
-                        | "ObjectValue"
-                        | "Color3Value"
-                )
-        })
-    {
+    for (cls, addr) in found.iter().filter(|(c, _)| {
+        c.starts_with("Value")
+            || matches!(
+                c.as_str(),
+                "IntValue"
+                    | "StringValue"
+                    | "NumberValue"
+                    | "Vector3Value"
+                    | "BoolValue"
+                    | "ObjectValue"
+                    | "Color3Value"
+            )
+    }) {
         let name = datamodel::read_name(&mem, &offsets, *addr).unwrap_or_default();
         print!("{cls} {name:?}: ");
         match cls.as_str() {
@@ -440,10 +450,7 @@ fn main() {
 
     // ---- H. SpawnLocation ----
     if let Some(sl) = get("SpawnLocation") {
-        println!(
-            "\n=== SpawnLocation {} ===",
-            describe(&mem, &offsets, sl)
-        );
+        println!("\n=== SpawnLocation {} ===", describe(&mem, &offsets, sl));
         println!(
             "Enabled@0x1D9={:?}  Neutral@0x1DA={:?}  AllowTeamChange@0x1D8={:?}  Duration@0x1D0 f32={:?} u8={:?}  TeamColor@0x1D4 f32x3={:?}",
             u8_at(&mem, sl + 0x1D9),

@@ -21,12 +21,61 @@
 //! 3. `./offsets` (relative to the working directory)
 //! 4. `<exe dir>/offsets` and `<exe dir>/../offsets` (repo checkout layout)
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 
 use crate::error::{Error, Result};
+
+/// Where a property's bytes live, relative to an instance.
+///
+/// - [`PropertyOffset::Direct`] — the offset is instance-relative; read at
+///   `instance_addr + offset`.
+/// - [`PropertyOffset::Via`] — the offset is relative to a subobject reached by
+///   dereferencing another property on the same instance (`via`). E.g.
+///   `BasePart.Position` is `Via { offset: 0xD4, via: "Primitive" }`: read the
+///   pointer at `instance + <BasePart.Primitive>`, then read at `subobject +
+///   0xD4`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PropertyOffset {
+    Direct(u64),
+    Via { offset: u64, via: String },
+}
+
+impl<'de> Deserialize<'de> for PropertyOffset {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        match &value {
+            serde_json::Value::Object(map) => {
+                let offset = map
+                    .get("offset")
+                    .and_then(parse_offset_value)
+                    .ok_or_else(|| D::Error::custom("via-property requires an 'offset'"))?;
+                let via = map
+                    .get("via")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| D::Error::custom("via-property requires a 'via'"))?;
+                Ok(PropertyOffset::Via {
+                    offset,
+                    via: via.to_string(),
+                })
+            }
+            other => parse_offset_value(other)
+                .map(PropertyOffset::Direct)
+                .ok_or_else(|| D::Error::custom(format!("bad property offset: {other}"))),
+        }
+    }
+}
+
+/// `ClassName -> PropertyName -> PropertyOffset`.
+pub type ClassProperties = BTreeMap<String, PropertyOffset>;
+/// `ClassName -> ClassProperties`.
+pub type PropertiesSection = BTreeMap<String, ClassProperties>;
 
 /// Parsed `offsets/<clientVersion>.json` file (raw, with provenance).
 #[derive(Debug, Clone, Deserialize)]
@@ -46,6 +95,11 @@ pub struct OffsetFile {
     pub instance: InstanceSection,
     #[serde(default)]
     pub datamodel: Option<DataModelSection>,
+    /// Verified per-class property offsets (docs/ARCHITECTURE.md §3.4).
+    /// Absence of a `(class, property)` pair means the property is not
+    /// decodable for this client version → report `supported: false`.
+    #[serde(default)]
+    pub properties: PropertiesSection,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -173,6 +227,8 @@ pub struct Offsets {
     pub fake_data_model_to_data_model: Option<u64>,
     pub game_id: Option<u64>,
     pub place_id: Option<u64>,
+    /// Verified per-class property offsets (see [`OffsetFile::properties`]).
+    pub properties: PropertiesSection,
 }
 
 impl Offsets {
@@ -194,7 +250,16 @@ impl Offsets {
                 .and_then(|d| d.fake_data_model_to_data_model),
             game_id: file.datamodel.as_ref().and_then(|d| d.game_id),
             place_id: file.datamodel.as_ref().and_then(|d| d.place_id),
+            properties: file.properties.clone(),
         }
+    }
+
+    /// Exact `(class, property)` lookup. Returns `None` when the property is
+    /// not present in the offsets file (→ the caller reports `supported:
+    /// false`). Class-hierarchy resolution (e.g. `MeshPart` → `BasePart`) is
+    /// the decoder's job; this is a raw map hit.
+    pub fn property(&self, class: &str, property: &str) -> Option<&PropertyOffset> {
+        self.properties.get(class)?.get(property)
     }
 }
 
@@ -271,6 +336,59 @@ mod tests {
         assert_eq!(parse_offset_value(&serde_json::json!(true)), None);
     }
 
+    #[test]
+    fn property_offset_accepts_direct_and_via() {
+        // Direct hex string.
+        let direct: PropertyOffset = serde_json::from_str("\"0x118\"").unwrap();
+        assert_eq!(direct, PropertyOffset::Direct(0x118));
+        // Via object.
+        let via: PropertyOffset =
+            serde_json::from_str("{\"offset\":\"0xD4\",\"via\":\"Primitive\"}").unwrap();
+        assert_eq!(
+            via,
+            PropertyOffset::Via {
+                offset: 0xD4,
+                via: "Primitive".into()
+            }
+        );
+        // Via object missing `via` is an error.
+        let bad = serde_json::from_str::<PropertyOffset>("{\"offset\":\"0x1\"}");
+        assert!(bad.is_err());
+    }
+
+    #[test]
+    fn properties_section_lookup() {
+        let text = r#"{
+            "clientVersion": "version-test",
+            "instance": {
+                "children_container": "0x70", "name": "0x68", "name_field": "0x0",
+                "class_descriptor": "0x18", "class_name_field": "0x8"
+            },
+            "properties": {
+                "BasePart": {
+                    "Transparency": "0x118",
+                    "Position": { "offset": "0xD4", "via": "Primitive" }
+                }
+            }
+        }"#;
+        let file: OffsetFile = serde_json::from_str(text).unwrap();
+        let offsets = Offsets::from_file(&file);
+        assert_eq!(
+            offsets.property("BasePart", "Transparency"),
+            Some(&PropertyOffset::Direct(0x118))
+        );
+        assert_eq!(
+            offsets.property("BasePart", "Position"),
+            Some(&PropertyOffset::Via {
+                offset: 0xD4,
+                via: "Primitive".into()
+            })
+        );
+        // Absent class / property → None (→ supported: false).
+        assert_eq!(offsets.property("BasePart", "Nope"), None);
+        assert_eq!(offsets.property("Humanoid", "Health"), None);
+    }
+
     /// The committed offset file for the currently installed client must
     /// parse against the schema in docs/ARCHITECTURE.md §3.4.
     #[test]
@@ -293,5 +411,39 @@ mod tests {
         assert_eq!(offsets.children_container, 0x70);
         assert_eq!(offsets.class_name_field, 0x8);
         assert_eq!(offsets.fake_data_model_pointer, Some(0x940d350));
+
+        // M1 properties are present and resolve to the verified offsets.
+        assert_eq!(
+            offsets.property("Humanoid", "Health"),
+            Some(&PropertyOffset::Direct(0x184))
+        );
+        assert_eq!(
+            offsets.property("BasePart", "Transparency"),
+            Some(&PropertyOffset::Direct(0x118))
+        );
+        assert_eq!(
+            offsets.property("BasePart", "Position"),
+            Some(&PropertyOffset::Via {
+                offset: 0xD4,
+                via: "Primitive".into()
+            })
+        );
+        assert_eq!(
+            offsets.property("BasePart", "Anchored"),
+            Some(&PropertyOffset::Via {
+                offset: 0x1B0,
+                via: "Primitive".into()
+            })
+        );
+        assert_eq!(
+            offsets.property("Player", "UserId"),
+            Some(&PropertyOffset::Direct(0xB8))
+        );
+        assert_eq!(
+            offsets.property("IntValue", "Value"),
+            Some(&PropertyOffset::Direct(0xA0))
+        );
+        // CanCollide is intentionally absent (supported: false).
+        assert_eq!(offsets.property("BasePart", "CanCollide"), None);
     }
 }

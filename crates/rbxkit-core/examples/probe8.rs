@@ -55,7 +55,11 @@ fn i64_at(mem: &Memory, addr: u64) -> Option<i64> {
 }
 
 fn vec3_at(mem: &Memory, addr: u64) -> Option<[f32; 3]> {
-    Some([f32_at(mem, addr)?, f32_at(mem, addr + 4)?, f32_at(mem, addr + 8)?])
+    Some([
+        f32_at(mem, addr)?,
+        f32_at(mem, addr + 4)?,
+        f32_at(mem, addr + 8)?,
+    ])
 }
 
 fn fmt_vec(v: [f32; 3]) -> String {
@@ -64,7 +68,7 @@ fn fmt_vec(v: [f32; 3]) -> String {
 
 fn ptr(mem: &Memory, addr: u64) -> Option<u64> {
     let v = mem.read_u64(addr).ok()?;
-    if v >= 0x1000 && v < 0x0001_0000_0000_0000 {
+    if (0x1000..0x0001_0000_0000_0000).contains(&v) {
         Some(v)
     } else {
         None
@@ -98,7 +102,7 @@ fn hexdump(mem: &Memory, addr: u64, len: usize) -> String {
 /// `pred`; report every hit.
 fn scan_ptrs(
     mem: &Memory,
-    offsets: &Offsets,
+    _offsets: &Offsets,
     base: u64,
     len: u64,
     pred: &dyn Fn(u64) -> Option<String>,
@@ -214,7 +218,11 @@ fn main() {
     }
     println!("local_player = {local_player:?}");
     for p in &players {
-        let mark = if Some(*p) == local_player { " <== LOCAL" } else { "" };
+        let mark = if Some(*p) == local_player {
+            " <== LOCAL"
+        } else {
+            ""
+        };
         println!(
             "  player {} u8@0x118={:?} u8@0x119={:?}{mark}",
             describe(&mem, &offsets, *p),
@@ -225,9 +233,15 @@ fn main() {
 
     // ---- B. Primitive discovery ----
     if let Some(part) = parts.first().copied() {
-        println!("\n=== Primitive (part {} ) ===", describe(&mem, &offsets, part));
+        println!(
+            "\n=== Primitive (part {} ) ===",
+            describe(&mem, &offsets, part)
+        );
         // dump BasePart tail bytes around the reflection props
-        println!("part+0x110..0x160:\n  {}", hexdump(&mem, part + 0x110, 0x50));
+        println!(
+            "part+0x110..0x160:\n  {}",
+            hexdump(&mem, part + 0x110, 0x50)
+        );
         // verified dump says BasePart.Primitive = 0x178
         if let Some(p) = ptr(&mem, part + 0x178) {
             println!("[part+0x178] = {}", describe(&mem, &offsets, p));
@@ -251,10 +265,14 @@ fn main() {
         // wide scan: any P in part+0..0x800 with [P+owner]==part for owner
         // offsets 0x200..0x280 (theo says 0x218)
         'outer: for off in (0..0x800).step_by(8) {
-            let Some(p) = ptr(&mem, part + off) else { continue };
+            let Some(p) = ptr(&mem, part + off) else {
+                continue;
+            };
             for owner in (0x200..0x288).step_by(8) {
                 if mem.read_u64(p + owner).unwrap_or(0) == part {
-                    println!("primitive candidate: [part+{off:#x}] -> {p:#x}, owner slot +{owner:#x}");
+                    println!(
+                        "primitive candidate: [part+{off:#x}] -> {p:#x}, owner slot +{owner:#x}"
+                    );
                     break 'outer;
                 }
             }
@@ -263,7 +281,10 @@ fn main() {
 
     // ---- C. ClockTime scan over Lighting ----
     if let Some(lit) = lighting {
-        println!("\n=== ClockTime candidates (Lighting {} ) ===", describe(&mem, &offsets, lit));
+        println!(
+            "\n=== ClockTime candidates (Lighting {} ) ===",
+            describe(&mem, &offsets, lit)
+        );
         for off in (0x90..0x150).step_by(4) {
             if let Some(v) = f32_at(&mem, lit + off) {
                 if v.is_finite() && (0.0..24.0).contains(&v) {
@@ -280,7 +301,10 @@ fn main() {
 
     // ---- D. World via gravity signature ----
     if let Some(ws) = workspace {
-        println!("\n=== World (Workspace {} ) ===", describe(&mem, &offsets, ws));
+        println!(
+            "\n=== World (Workspace {} ) ===",
+            describe(&mem, &offsets, ws)
+        );
         if let Some(t) = f64_at(&mem, ws + 0x4F0) {
             println!("DistributedGameTime@0x4F0 f64 = {t}");
         }
@@ -289,7 +313,9 @@ fn main() {
         }
         let mut found = false;
         for off in (0..0x900).step_by(8) {
-            let Some(p) = ptr(&mem, ws + off) else { continue };
+            let Some(p) = ptr(&mem, ws + off) else {
+                continue;
+            };
             for sub in (0x200..0x270).step_by(4) {
                 if let Some(g) = f32_at(&mem, p + sub) {
                     if g.is_finite() && (150.0..250.0).contains(&g) {
@@ -318,10 +344,7 @@ fn main() {
         }
     }
     for pl in player_targets {
-        println!(
-            "\n=== Player {} ===",
-            describe(&mem, &offsets, pl)
-        );
+        println!("\n=== Player {} ===", describe(&mem, &offsets, pl));
         println!("  0xA0..0xD0:\n    {}", hexdump(&mem, pl + 0xA0, 0x30));
         println!("  0x110..0x148:\n    {}", hexdump(&mem, pl + 0x110, 0x38));
         println!(
@@ -339,7 +362,11 @@ fn main() {
             u32_at(&mem, pl + 0x138)
         );
         if let Some(u) = ptr(&mem, pl + 0xA0) {
-            println!("  [pl+0xA0] (dump 'User') = {}\n    {}", describe(&mem, &offsets, u), hexdump(&mem, u, 0x20));
+            println!(
+                "  [pl+0xA0] (dump 'User') = {}\n    {}",
+                describe(&mem, &offsets, u),
+                hexdump(&mem, u, 0x20)
+            );
         }
         // Character / Team by header scan
         let hits = scan_ptrs(&mem, &offsets, pl, 0x600, &|t| {
@@ -360,10 +387,7 @@ fn main() {
 
     // ---- F. Humanoid internals ----
     for hum in humanoids.iter().take(2) {
-        println!(
-            "\n=== Humanoid {} ===",
-            describe(&mem, &offsets, *hum)
-        );
+        println!("\n=== Humanoid {} ===", describe(&mem, &offsets, *hum));
         println!(
             "  JumpPower@0x19C={:?} UseJumpPower@0x1D9={:?} PlatformStand@0x1D5={:?} @0x1D6={:?} Sit@0x1DB={:?}",
             f32_at(&mem, hum + 0x19C),

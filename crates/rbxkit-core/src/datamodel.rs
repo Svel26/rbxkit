@@ -213,11 +213,7 @@ pub fn read_class<R: MemReader>(mem: &R, offsets: &Offsets, addr: u64) -> Result
 }
 
 /// Read an instance's children (object addresses, in slot order).
-pub fn read_children<R: MemReader>(
-    mem: &R,
-    offsets: &Offsets,
-    addr: u64,
-) -> Result<Vec<u64>> {
+pub fn read_children<R: MemReader>(mem: &R, offsets: &Offsets, addr: u64) -> Result<Vec<u64>> {
     // `[addr + children_container]` → container `{ begin@+0x00, end@+0x08 }`
     // (rbxoffsets: "indirect array of stride 16"). The array at `begin` is
     // 16-byte `{ object, refcount }` slots; every element's Parent points
