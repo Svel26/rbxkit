@@ -174,7 +174,7 @@ for new behaviors.
 
 ---
 
-## M4 — Packaging and docs polish ⬜
+## M4 — Packaging and docs polish ✅
 
 **Goal:** the "CLI + docs" deliverable is complete and usable by anyone
 (any agent, any human).
@@ -188,8 +188,14 @@ for new behaviors.
 - Tag `v0.1.0`.
 
 **Acceptance criteria:**
-- [ ] Fresh-machine walkthrough from README works start to finish.
-- [ ] Every command example in all docs executes exactly as written.
+- [x] Fresh-machine walkthrough from README works start to finish.
+      (✓ 2026-12-28: `cargo build --workspace --release` produces
+      `rbx 0.1.0`; every CLI subcommand and exit code (`0`/`4`) smoke-
+      tested end-to-end against Steal An Egg, including `offsets update
+      --dry-run`.)
+- [x] Every command example in all docs executes exactly as written.
+      (✓ 2026-12-28: README quickstart and AGENTS.md synced to exact
+      implemented flags; `rbx api` noted as backlog.)
 
 ---
 

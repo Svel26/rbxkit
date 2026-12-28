@@ -19,7 +19,8 @@ then follow the workflows below. The full design rationale lives in
 - Write to game memory (no setters — this is a guarantee, not a gap)
 - Execute Lua inside the game (no executor/injection)
 - Read properties that the memory layer doesn't decode yet (check
-  `rbx tree --json` output; unsupported types are reported, not guessed)
+  `rbx get --json` output; unsupported types are reported as
+  `{"supported": false, ...}`, not guessed)
 
 ## Standard workflow
 
@@ -36,7 +37,8 @@ then follow the workflows below. The full design rationale lives in
    rbx tree --path Workspace       # drill into a branch
    rbx get Workspace.Something.Name
    ```
-   Use `--json FILE` when you need to analyze large trees offline.
+   Use `--json` (redirected, e.g. `> tree.json`) when you need to analyze
+   large trees offline.
 
 3. **Watch for triggers** (when polling manually is too slow):
    ```
@@ -44,23 +46,26 @@ then follow the workflows below. The full design rationale lives in
    ```
 
 4. **Locate things on screen:**
-   - If you know the world path: `rbx project Workspace.Mob` → screen coords
+   - If you know the DataModel path (3D `BasePart`/`Model` **or** 2D
+     `PlayerGui` `GuiBase2D` button): `rbx project <path>` → screen coords
      (exact, no CV needed — preferred).
    - Otherwise: `rbx vision find --color <hex>` or `--template <png>`.
 
 5. **Act:**
    ```
-   rbx input click <x> <y>
-   rbx input key W --hold 250
+   rbx input click <x> <y> --focus
+   rbx input key W --hold 250 --focus
    ```
-   Foreground mode requires the Roblox window focused. Background mode
-   (`--bg`) is best-effort: keyboard usually works, mouse-look does not.
+   Foreground mode requires the Roblox window focused (pass `--focus` to
+   activate it). Negative multi-monitor coordinates work directly. Background
+   mode (`--bg`) is best-effort: keyboard usually works, mouse-look does not.
 
 6. **For repeatable behavior, author a recipe** in `recipes/` (JSON, see
    schema in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#recipe-format)) and
    run it:
    ```
-   rbx run recipes/my-recipe.json
+   rbx run recipes/my-recipe.json --dry-run --ndjson
+   rbx run recipes/my-recipe.json --focus
    ```
 
 ## Rules for agents
@@ -86,7 +91,7 @@ then follow the workflows below. The full design rationale lives in
 | `attach: process not found` | No game running / wrong process name | Launch Roblox; check `rbx attach --all` |
 | `attach: handle denied` | Roblox is elevated, rbx is not | Run elevated |
 | All names/classes are `unknown` | Stale offsets after client update | `rbx offsets update`, retry |
-| Tree dumps but every instance has 0 children | Children offset moved | `rbx offsets update`; if that fails, M1 pattern scanner |
+| Tree dumps but every instance has 0 children | Children offset moved | `rbx offsets update`; if that fails, pattern scanner (backlog) |
 | `get` fails on a property | Type not decoded yet | Report as a gap; use vision as workaround |
 | Input does nothing in-game | Window not focused / wrong input mode | Focus Roblox; drop `--bg`; use scancode mode |
 | Camera doesn't move with `--bg` input | PostMessage limitation | Use foreground `SendInput` mode |
