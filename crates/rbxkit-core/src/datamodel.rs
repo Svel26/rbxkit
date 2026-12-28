@@ -186,9 +186,10 @@ pub fn resolve_path<R: MemReader>(
     Ok(addr)
 }
 
-// ---- field reads (shared by the walker and resolve_path) ----
+// ---- field reads (shared by the walker, resolve_path, and probes) ----
 
-fn read_name<R: MemReader>(mem: &R, offsets: &Offsets, addr: u64) -> Result<String> {
+/// Read an instance's name (`""` when the chain yields nothing).
+pub fn read_name<R: MemReader>(mem: &R, offsets: &Offsets, addr: u64) -> Result<String> {
     let container = mem.read_u64(addr + offsets.name_container)?;
     if container < 0x1000 {
         return Ok(String::new());
@@ -196,7 +197,8 @@ fn read_name<R: MemReader>(mem: &R, offsets: &Offsets, addr: u64) -> Result<Stri
     mem.read_string(container + offsets.name_field)
 }
 
-fn read_class<R: MemReader>(mem: &R, offsets: &Offsets, addr: u64) -> Result<String> {
+/// Read an instance's class name (`""` when the chain yields nothing).
+pub fn read_class<R: MemReader>(mem: &R, offsets: &Offsets, addr: u64) -> Result<String> {
     let descriptor = mem.read_u64(addr + offsets.class_descriptor)?;
     if descriptor < 0x1000 {
         return Ok(String::new());
@@ -210,7 +212,12 @@ fn read_class<R: MemReader>(mem: &R, offsets: &Offsets, addr: u64) -> Result<Str
     mem.read_string(string_object)
 }
 
-fn read_children<R: MemReader>(mem: &R, offsets: &Offsets, addr: u64) -> Result<Vec<u64>> {
+/// Read an instance's children (object addresses, in slot order).
+pub fn read_children<R: MemReader>(
+    mem: &R,
+    offsets: &Offsets,
+    addr: u64,
+) -> Result<Vec<u64>> {
     // `[addr + children_container]` → container `{ begin@+0x00, end@+0x08 }`
     // (rbxoffsets: "indirect array of stride 16"). The array at `begin` is
     // 16-byte `{ object, refcount }` slots; every element's Parent points
@@ -244,6 +251,40 @@ fn read_children<R: MemReader>(mem: &R, offsets: &Offsets, addr: u64) -> Result<
         offset += CHILD_SLOT_SIZE as usize;
     }
     Ok(out)
+}
+
+/// Depth-first search from `root_addr`. Calls `visit(class, name, addr)`
+/// for every instance encountered (pre-order); traversal stops early when
+/// `visit` returns `true`, when `max_nodes` is exhausted, or when the tree
+/// ends. A visited-set prevents revisiting shared references.
+pub fn search<R: MemReader>(
+    mem: &R,
+    offsets: &Offsets,
+    root_addr: u64,
+    max_nodes: usize,
+    visit: &mut dyn FnMut(&str, &str, u64) -> bool,
+) -> Result<()> {
+    let mut stack = vec![root_addr];
+    let mut visited = HashSet::new();
+    let mut nodes = 0usize;
+    while let Some(addr) = stack.pop() {
+        if !visited.insert(addr) {
+            continue;
+        }
+        nodes += 1;
+        if nodes > max_nodes {
+            return Ok(());
+        }
+        let class = read_class(mem, offsets, addr).unwrap_or_default();
+        let name = read_name(mem, offsets, addr).unwrap_or_default();
+        if visit(&class, &name, addr) {
+            return Ok(());
+        }
+        for child in read_children(mem, offsets, addr)? {
+            stack.push(child);
+        }
+    }
+    Ok(())
 }
 
 struct Walker<'a, R: MemReader> {
