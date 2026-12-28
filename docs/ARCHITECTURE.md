@@ -82,8 +82,9 @@ deviation must update this file in the same change.
 Dependency direction is strictly one-way:
 
 ```
-cli → session → { datamodel, props, project, vision, input }
+cli → session → { datamodel, props, world, project, vision, input }
 datamodel → memory → attach
+world → { datamodel, props, memory }
 watch → datamodel
 offsets → (loaded by) memory
 gameapi → (backlog, independent HTTP only)
@@ -324,9 +325,61 @@ boundary. Everything above it is safe Rust over `Result`/`Option`.
 - On recoverable errors when `is_alive()` is false (e.g. game rejoin
   mid-session), `serve_io` calls `reattach()` once and retries the command.
 - `python/rbxkit.py` is a zero-dependency wrapper exposing `RbxClient`
-  (`ping`, `reattach`, `tree`, `get`, `exists`, `project`, `shot`,
-  `find_color`, `find_template`, `key`, `click`, `click_target`, `move`,
-  `wheel`, `wait`).
+  (`ping`, `reattach`, `tree`, `get`, `exists`, `project`, `workspace_parts`,
+  `shot`, `find_color`, `find_template`, `key`, `key_down`, `key_up`,
+  `release_all_keys`, `click`, `click_target`, `move`, `wheel`, `wait`).
+
+### 3.11 `world` + 3-tier navigation (`python/nav.py`)
+- **`world.rs`** (safe Rust, zero `unsafe`) exposes batch `BasePart` snapshots
+  via the `workspace_parts` session command:
+  - Iterative DFS with cycle guard and subtree prefix pruning
+    (`exclude` strips the local character rig and other unwanted subtrees).
+  - Reads each `BasePart`'s `Primitive` pointer once and extracts `CFrame`
+    (48 bytes: 9×f32 row-major rotation + 3×f32 position), `Size`,
+    `Transparency`, `Anchored`, and `CanCollide` (`prim+0x1BE` bit 1, `0x02`)
+    using loaded `Offsets` (nothing hardcoded).
+  - Radius filtering expands the sphere by each part's bounding-sphere radius
+    (`0.5 * |size|`) so large floors like `Baseplate` remain included.
+  - `only_collidable` drops parts with `CanCollide == Some(false)` early.
+- **Non-blocking key holds**: `key_down` / `key_up` (foreground `SendInput`
+  and background `PostMessageW`) let steering loops hold and diff WASD keys
+  at ~35 Hz; `RbxClient` tracks `_held_keys` and calls `release_all_keys()` in
+  `close()`.
+- **`python/nav.py`** (stdlib only, zero external dependencies):
+  - **`OBB` geometry**: oriented bounding box with `WedgePart` slope elevation
+    (`top_y_at`), capsule clearance checks (`blocks_capsule`), and
+    `is_solid()` (`canCollide` when present, falling back to
+    `transparency < 0.99`).
+  - **Tier 1 (`Steerer`)**: `compute_move_keys` projects the horizontal goal
+    vector onto camera `CFrame` basis columns (`Forward = (-m13, -m33)`,
+    `Right = (m11, m31)`); `walk_to_direct` diffs WASD holds, triggers jumps,
+    recovers from stalls (jump + alternating strafe), and releases keys in
+    `finally:`.
+  - **Tier 2 (`GridMap25D`)**: 2.5D heightfield grid with 8-directional A*,
+    diagonal corner-cutting guard, 2-cell jump-up edges across ledge buffer
+    cells, LOS string-pulling that preserves `jump=True` waypoints, and a
+    pure-stdlib debug PNG exporter.
+  - **Tier 3 (`SurfaceGraph3D`)**: 3D multi-level walkable top-face sampling
+    graph (clips large floors like 512×512 `Baseplate` to local `bounds_radius`
+    before computing sample spacing) handling stacked floors, bridges over
+    rooms, stairs, and horizontal jump gaps.
+  - **`Navigator` facade**: auto-resolves the local player (with `Players`
+    tree fallback when `Players.LocalPlayer` offset is absent), selects
+    `surface3d` when stacked levels overlap near start/goal (otherwise
+    `grid25d` / `direct`), and replans on stall.
+- **Known geometry limitations**:
+  - **`Terrain` (smooth voxels):** `Workspace.Terrain` voxel storage
+    (`SmoothCluster` / chunk grid) is not yet decoded; navigation currently
+    sees `BasePart` geometry only (deferred pending a live published terrain
+    fixture in the harness place).
+  - **`MeshPart` & CSG (`UnionOperation`):** currently approximated by their
+    oriented bounding box (`CFrame` + `Size`, i.e., `Box` fidelity). Concave
+    meshes (tunnels, arches, doorways, hollow rooms) and `Hull` /
+    `PreciseConvexDecomposition` collision shapes can appear solid across
+    openings.
+  - **`CollisionGroup` & dynamic obstacles:** collision groups and moving
+    platforms are not yet factored into pathing (replanning handles coarse
+    changes).
 
 ---
 
@@ -409,7 +462,10 @@ Request (one JSON object per line on stdin):
 {"id":3,"cmd":"project","path":"Players.Me.PlayerGui.HUD.GameHUD.LeftControls.IndexBTN"}
 {"id":4,"cmd":"click","project":"Players.Me.PlayerGui.HUD.GameHUD.LeftControls.IndexBTN","jitter_ms":20}
 {"id":5,"cmd":"vision_find","color":"#14c8ff","tolerance":35,"min_px":500}
-{"id":6,"cmd":"quit"}
+{"id":6,"cmd":"workspace_parts","center":[0,3,0],"radius":160,"exclude":["Workspace.Me"],"only_collidable":true}
+{"id":7,"cmd":"key_down","key":"W","bg":false}
+{"id":8,"cmd":"key_up","key":"W","bg":false}
+{"id":9,"cmd":"quit"}
 ```
 Response (one JSON object per line on stdout):
 ```json

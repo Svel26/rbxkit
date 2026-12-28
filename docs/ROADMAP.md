@@ -185,7 +185,57 @@ low-latency `rbx session` bridge; no Rust changes or custom JSON DSL needed.
 
 ---
 
+## M5 — Navigation & world geometry 🟨
+
+**Goal:** fast external world snapshots and 3-tier navigation (reactive
+steering, 2.5D heightfield A*, and 3D multi-level surface graphs) strictly
+read-only via OS-level input.
+
+**Scope (completed):**
+- `BasePart.CanCollide` decoded and verified live on `version-52ce6b53b208434f`
+  (`Primitive+0x1BE` bit 1, `0x02`, normal polarity).
+- `world.rs`: batch `workspace_parts` snapshot command in `rbx session` +
+  `python/rbxkit.py` (cycle guard, subtree exclusion, bounding-sphere radius
+  expansion, `only_collidable` filtering).
+- Non-blocking `key_down` / `key_up` (foreground + `--bg`) with tracked
+  release-on-close in `RbxClient`.
+- Zero-dependency `python/nav.py` (`OBB` with `WedgePart` slopes, Tier 1
+  `Steerer`, Tier 2 `GridMap25D` + stdlib debug PNG, Tier 3 `SurfaceGraph3D`,
+  `Navigator` facade), `python/test_nav.py`, and `scripts/nav_demo.py`.
+
+**Acceptance criteria (core completed):**
+- [x] `BasePart.CanCollide` verified live across anchored harness parts and
+      R15 character/accessory parts.
+- [x] `workspace_parts` snapshots collidable workspace parts in sub-ms on the
+      harness place (0.46 ms) and `python/test_nav.py` passes (9/9).
+- [x] Live `Navigator.walk_to` navigates the local character to
+      `Workspace.Fixtures.WedgePartFixture` (28.98 studs, 1.70 s, jump onto
+      wedge).
+
+**Next steps:**
+- [ ] **Smooth `Terrain` decoding:** once the test place with sculpted
+      `Terrain` is published, probe `Workspace.Terrain`'s `SmoothCluster` /
+      voxel chunk layout in memory, decode solid vs water occupancy, and
+      integrate into `world.rs` + `GridMap25D` / `SurfaceGraph3D`.
+- [ ] **`MeshPart` & `UnionOperation` (CSG) precision:** decode
+      `CollisionFidelity` (`Box` / `Hull` / `PreciseConvexDecomposition`) and
+      `MeshId` / `Primitive` physics collision hulls (or cached mesh geometry)
+      so concave meshes (arches, tunnels, hollow interiors) are navigable
+      without OBB false-blocking.
+- [ ] **`CollisionGroup` filtering:** decode
+      `BasePart.CollisionGroupReplicate` / `PhysicsService` collision matrix
+      so player-passable barriers (e.g. team doors, VIP walls) match real
+      character collision.
+- [ ] **Climbing, swimming & dynamic obstacles:** treat `TrussPart` ladders
+      and `Terrain` water voxels as climb/swim edges, and handle moving
+      platforms / live obstacle refresh during long walks.
+
+---
+
 ## Backlog (post-v0.1, order TBD)
+
+*(Terrain, MeshPart/CSG fidelity, CollisionGroups, and climbing/swimming are
+tracked under **M5 Next steps** above.)*
 
 | Item | Notes |
 |---|---|
