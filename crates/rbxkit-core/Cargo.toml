@@ -10,3 +10,8 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 windows.workspace = true
+
+[features]
+default = []
+# Live smoke tests (tests/live.rs) against a running Roblox client.
+live = []
