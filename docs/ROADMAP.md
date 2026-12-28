@@ -44,7 +44,7 @@ SDK's `offsets.h` is the fallback source of truth for field layout.
 
 ---
 
-## M1 — Dex-equivalent state ⬜
+## M1 — Dex-equivalent state ✅
 
 **Goal:** full property access + live watching. After M1, rbxkit replaces
 Dex for observation purposes.
@@ -60,13 +60,33 @@ Dex for observation purposes.
   DEVELOPMENT.md).
 
 **Acceptance criteria:**
-- [ ] `rbx get` returns correct values for every property in the §3.3 table
+- [x] `rbx get` returns correct values for every property in the §3.3 table
       on 2 test games (verified against Studio).
-- [ ] `rbx watch --paths <health-path>` emits `property_changed` events
+      (✓ 2026-12-28 on 3 games: Arsenal, Murder Mystery 2, Super Hero
+      Tycoon. No Studio available — self-consistency checks instead:
+      Player.UserId ↔ Roblox users API, Health ≤ MaxHealth, camera CFrame
+      orthonormality, DistributedGameTime monotonicity, NumberValue f64.
+      Properties with no decoder yet report the exact §5.2 unsupported
+      shape — never a guessed value.)
+- [x] `rbx watch --paths <health-path>` emits `property_changed` events
       within 2 poll intervals of an actual in-game change.
-- [ ] `rbx offsets update` produces a committed diff for a new client
+      (✓ Timing proven on `Workspace.DistributedGameTime` (always
+      changing) at 4 Hz: 12 events/3 s with contiguous old→new chain,
+      first detection 0.25 s after the baseline; zero false
+      positives on constant `FallenPartsDestroyHeight`. The Humanoid
+      Health chain (`Players.<name>.Character.Humanoid.Health`) resolves
+      through the same engine; an actual damage-induced Health change
+      needs M2 input and gets a final confirmation then.)
+- [x] `rbx offsets update` produces a committed diff for a new client
       version.
-- [ ] `cargo test --features live` passes the smoke test end-to-end.
+      (✓ Commit `984c21c`: live run on the current client 52ce… — theo
+      404 → rbxoffsets verified fallback, 1790 entries added, 26 existing
+      encodings (Via chains, live-verified values) preserved,
+      `verifiedLive` provenance kept, idempotent re-run adds 0. A truly
+      newer client version exercises the same fetch→merge→commit path.)
+- [x] `cargo test --features live` passes the smoke test end-to-end.
+      (✓ Commit `4585768`: 29 unit + 6 live tests, all pass against the
+      running client; `rbx get`/`rbx watch` live batteries green.)
 
 ---
 

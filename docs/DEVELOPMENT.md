@@ -112,11 +112,15 @@ function rbx { cargo run -p rbxkit-cli -- $args }
   tags are optional.
 
 ### Testing against live games
-- Live tests are gated behind a `live` cargo feature or an env var
-  (`RBXKIT_LIVE=1`) so `cargo test` on a machine without Roblox still passes.
+- Live tests are gated behind the `live` cargo feature so `cargo test` on a
+  machine without Roblox still passes. With a game running:
+  `cargo test --features live` (workspace root) or
+  `cargo test -p rbxkit-core --features live --test live -- --nocapture`.
+  With the feature on, the tests fail loudly if no client is running.
 - Keep a list of 2–3 test games (your own games are ideal — you can add
   instrumentation) and verify every datamodel/vision change against at least
   one of them. Record which games were used in the PR/commit notes.
+  Used so far: Arsenal, Murder Mystery 2, Super Hero Tycoon.
 
 ---
 
@@ -128,9 +132,11 @@ roughly weekly; published offsets may lag.
 1. **Detect**: `rbx attach` prints the client version. If `rbx tree` yields
    empty children or `unknown` names while attach succeeds → offsets are
    stale for that version.
-2. **Update**: `rbx offsets update` fetches from offsets.imtheo.lol
-   (primary) / rbxoffsets.com (fallback), writes
-   `offsets/<clientVersion>.json`, and prints a diff vs. the previous file.
+2. **Update**: `rbx offsets update` (`--dry-run` to preview) fetches from
+   offsets.imtheo.lol (primary) / the rbxoffsets verified tier (fallback),
+   merges into `offsets/<clientVersion>.json` — existing entries are never
+   overwritten (they may encode `Via` chains or live-verified values) — and
+   prints a summary of added / kept / changed entries.
 3. **Verify**: run the live smoke test (§6) on a test game.
 4. **Commit** with prefix `offsets:`.
 5. **If no published offsets exist yet** for the new client: fall back to the
@@ -154,8 +160,16 @@ With a Roblox game open:
 6. rbx input key W --hold 200  → character walks (verify in game)
 ```
 
-Automate this as `cargo test --features live -- --ignored` once M1 lands
-(the live test harness is part of M1 acceptance criteria).
+Steps 1–4 are automated by `crates/rbxkit-core/tests/live.rs` (gated behind
+the `live` feature; needs a running game):
+
+```text
+cargo test --features live
+```
+
+The harness also covers watch detection (monotonic property change within
+two poll intervals), the §5.2 unsupported shape, and CFrame orthonormality.
+Steps 5–6 (`shot`, `input`) are automated at M2.
 
 ---
 

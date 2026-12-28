@@ -136,14 +136,16 @@ The only module containing `unsafe`. Everything above it is safe Rust over
 ### 3.3 `datamodel` (the Dex-equivalent)
 - `Instance { addr: usize }` — a remote object reference, never dereferenced
   eagerly.
-- Tree traversal (offsets from the `offsets` module, per client version):
-  - children: begin/end pointer pair on the instance (reference layout:
-    `[addr+0x70]` begin, `[addr+0x8]` end; array of `{object, refcount}`
-    pairs) — **verify against current client at M0**; values are
-    version-specific.
-  - name: `[[addr+0x68] + 0x00]` → SSO string (reference layout).
-  - class name: `[[addr+0x18] + 0x08]` → SSO string (reference layout).
-  - parent: single pointer field (offset TBD at M0).
+- Tree traversal (offsets from the `offsets` module, per client version;
+  layout verified live 2026-12-28 against `version-52ce6b53b208434f`):
+  - children: `[addr+children_container]` → container object holding
+    `{ begin@+0x00, end@+0x08 }`; the array at `begin` is 16-byte
+    `{ object, refcount }` slots. (`[addr+0x08]` is a self-pointer, not an
+    end bound.)
+  - name: `[[addr+name] + name_field]` → SSO string.
+  - class name: `[[addr+class_descriptor] + class_name_field]` → pointer to
+    an SSO string.
+  - parent: single pointer field at `instance.parent`.
 - **Cycle guard**: visited-set by address during full-tree walks.
 - **Depth and count limits** with explicit truncation markers in output
   (`"truncated": true`) so agents can tell "no children" from "stopped at
@@ -163,30 +165,76 @@ The only module containing `unsafe`. Everything above it is safe Rust over
   - Unsupported property types are reported as
     `{ "supported": false, "class": "...", "property": "..." }` — never
     guessed. New decoders are added per demand (see roadmap backlog).
+- Decoder implementation notes (M1, `props.rs`):
+  - Decoders are keyed by `(class, property)` → `ValueSpec` (type metadata —
+    stable across client versions, lives in Rust). Offsets come from the
+    loaded offsets file; a missing offset **or** a missing spec both yield
+    the unsupported shape above.
+  - `Via` offsets read through sub-objects: e.g. `BasePart.Position` is the
+    `Primitive` pointer at `inst+0x178` → `prim+0xD4`, written in the file
+    as `{"offset": "0xD4", "via": "Primitive"}`.
+  - BasePart decoders apply unchanged to verified subclasses
+    (`Part`, `MeshPart`, `WedgePart`, … — list in `props.rs`).
+  - Enum tables (Material, CameraType) and bit patterns (e.g. the inverted
+    Anchored bit at `prim+0x1B0`) are type metadata, verified live.
+  - Currently unsupported by design on this client (no offset or no spec):
+    `Archivable`, `RobloxLocked`, `CanCollide`, `Humanoid.Team`,
+    `Lighting.ClockTime`, `Lighting.EnvironmentalThresholdIllumination`,
+    and `Team` properties (`TeamColor`, `Score`, `ChildOrder`).
 - **Output formats**: human table (default) and `--json` (machine). JSON tree
   schema is defined in §5.
 
 ### 3.4 `offsets`
 - Offsets live in `offsets/<clientVersion>.json` files, committed to the repo.
   **No offsets are ever hardcoded in Rust code.**
-- Schema:
+- Schema (as committed; every offset is a hex string — `Direct` as a bare
+  string, `Via` as an object carrying the decoder access pattern):
   ```json
   {
-    "clientVersion": "version-abc123...",
-    "source": "https://offsets.imtheo.lol/",
+    "clientVersion": "version-52ce6b53b208434f",
+    "clientDisplayVersion": "0.751.0.7511605",
+    "platform": "windows-x64",
+    "source": "https://www.rbxoffsets.com/api/v1/windows/offsets/…/verified/offsets.json",
     "retrievedAt": "2026-12-28",
-    "instance": { "children_container": "0x70",
-                  "name": "0x68", "name_field": "0x0",
-                  "class_descriptor": "0x18", "class_name_field": "0x8" },
-    "datamodel": { "...": "..." },
-    "checksum": "sha256:..."
+    "verifiedLive": { "…": "provenance notes for live-verified entries" },
+    "instance": {
+      "children_container": "0x70", "name": "0x68", "name_field": "0x0",
+      "class_descriptor": "0x18", "class_name_field": "0x8", "parent": "0x60"
+    },
+    "datamodel": {
+      "fake_data_model_pointer": "0x940d350",
+      "fake_data_model_to_datamodel": "0x1f8",
+      "creator_id": "0x198", "game_id": "0x1a0", "place_id": "0x1a8",
+      "place_version": "0x1c4"
+    },
+    "properties": {
+      "Humanoid": { "Health": "0x184" },
+      "BasePart": { "Position": { "offset": "0xD4", "via": "Primitive" } }
+    },
+    "checksum": "sha256:…"
   }
   ```
+  `checksum` is reserved (not yet populated). Top-level keys the schema does
+  not model (e.g. `verifiedLive`) are preserved verbatim across rewrites.
 - Lookup: `attach` reads the client version → load matching offset file →
-  error `OffsetsNotFound(version)` with instructions if missing.
-- `rbx offsets update`: fetch from primary source (offsets.imtheo.lol),
-  fallback rbxoffsets.com; diff against the previous file for the same
-  version; write new file; print a summary of changed offsets.
+  error `OffsetsNotFound(version)` with instructions if missing. Search
+  order: explicit `--offsets` dir → `$RBXKIT_OFFSETS_DIR` → `./offsets` →
+  `<exe dir>/offsets` → `<exe dir>/../offsets`.
+- `rbx offsets update [--version] [--pid] [--dry-run] [--offsets <dir>]`:
+  fetch theo (`offsets.imtheo.lol/<version>/offsets.json`) first; on any
+  failure fall back to the rbxoffsets verified tier (theo 404s for many
+  recent clients). Both dumps share one shape
+  (`Offsets: { class: { property: decimal } }` plus provenance headers);
+  the structural `Instance`/`FakeDataModel`/`DataModel` classes map to the
+  `instance`/`datamodel` sections, every other class feeds `properties`.
+  Merge rules: existing `properties` entries are **never overwritten** —
+  they may encode `Via` access patterns or live-verified values the dumps
+  lack (the dumps have no `Humanoid.Health` or `Player.Character` at all);
+  dump entries are added only where the file has none. Structural fields
+  take the dump's value. Prints a summary (source used, N added / M kept,
+  changed instance/datamodel fields) and refreshes `source`/`retrievedAt`.
+  Write target: `--offsets` dir, else where the existing file was found,
+  else `./offsets`.
 - **Recovery path** (M3+): if published offsets lag a client update, a
   built-in pattern scanner (AOB signatures over the module's `.text`) can
   re-derive the critical offsets. Reference implementations exist in Rust
