@@ -175,8 +175,9 @@ The only module containing `unsafe`. Everything above it is safe Rust over
     "clientVersion": "version-abc123...",
     "source": "https://offsets.imtheo.lol/",
     "retrievedAt": "2026-12-28",
-    "instance": { "children_begin": "0x70", "children_end": "0x8",
-                  "name": "0x68", "class_name": "0x18" },
+    "instance": { "children_container": "0x70",
+                  "name": "0x68", "name_field": "0x0",
+                  "class_descriptor": "0x18", "class_name_field": "0x8" },
     "datamodel": { "...": "..." },
     "checksum": "sha256:..."
   }

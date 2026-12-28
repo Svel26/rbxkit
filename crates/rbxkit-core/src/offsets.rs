@@ -8,8 +8,9 @@
 //!   "clientVersion": "version-abc123...",
 //!   "source": "https://www.rbxoffsets.com/",
 //!   "retrievedAt": "2026-12-28",
-//!   "instance": { "children_begin": "0x70", "children_end": "0x8",
-//!                 "name": "0x68", "class_name": "0x18" },
+//!   "instance": { "children_container": "0x70", "name": "0x68",
+//!                 "name_field": "0x0", "class_descriptor": "0x18",
+//!                 "class_name_field": "0x8" },
 //!   "datamodel": { "...": "..." }
 //! }
 //! ```
@@ -49,12 +50,11 @@ pub struct OffsetFile {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct InstanceSection {
-    /// `[addr + children_begin]` → start of the children slot array.
-    #[serde(rename = "children_begin", deserialize_with = "hex_u64")]
-    pub children_begin: u64,
-    /// `[addr + children_end]` → end of the children slot array.
-    #[serde(rename = "children_end", deserialize_with = "hex_u64")]
-    pub children_end: u64,
+    /// `[addr + children_container]` → container object holding
+    /// `{ begin@+0x00, end@+0x08 }`; the array at `begin` is 16-byte
+    /// `{ object, refcount }` slots.
+    #[serde(rename = "children_container", deserialize_with = "hex_u64")]
+    pub children_container: u64,
     /// `[addr + name]` → name-container pointer; the SSO string is at
     /// `[container + name_field]` (default 0x0).
     #[serde(rename = "name", deserialize_with = "hex_u64")]
@@ -66,10 +66,11 @@ pub struct InstanceSection {
         deserialize_with = "hex_u64"
     )]
     pub name_field: u64,
-    /// `[addr + class_name]` → class descriptor; the SSO string is at
-    /// `[descriptor + class_name_field]` (default 0x8).
-    #[serde(rename = "class_name", deserialize_with = "hex_u64")]
-    pub class_name: u64,
+    /// `[addr + class_descriptor]` → class descriptor; `[descriptor +
+    /// class_name_field]` (default 0x8) is a pointer to the SSO string
+    /// object holding the class name.
+    #[serde(rename = "class_descriptor", deserialize_with = "hex_u64")]
+    pub class_descriptor: u64,
     /// Field offset of the SSO class-name string inside the descriptor.
     #[serde(
         default = "default_eight",
@@ -162,8 +163,7 @@ fn parse_offset_value(value: &serde_json::Value) -> Option<u64> {
 /// Flattened, ready-to-use offsets for the memory layer.
 #[derive(Debug, Clone)]
 pub struct Offsets {
-    pub children_begin: u64,
-    pub children_end: u64,
+    pub children_container: u64,
     pub name_container: u64,
     pub name_field: u64,
     pub class_descriptor: u64,
@@ -178,11 +178,10 @@ pub struct Offsets {
 impl Offsets {
     pub fn from_file(file: &OffsetFile) -> Self {
         Self {
-            children_begin: file.instance.children_begin,
-            children_end: file.instance.children_end,
+            children_container: file.instance.children_container,
             name_container: file.instance.name,
             name_field: file.instance.name_field,
-            class_descriptor: file.instance.class_name,
+            class_descriptor: file.instance.class_descriptor,
             class_name_field: file.instance.class_name_field,
             parent: file.instance.parent,
             fake_data_model_pointer: file
@@ -281,18 +280,17 @@ mod tests {
         let text = std::fs::read_to_string(&path).expect("offset file must be committed");
         let file: OffsetFile = serde_json::from_str(&text).expect("schema parse");
         assert_eq!(file.client_version, "version-52ce6b53b208434f");
-        assert_eq!(file.instance.children_begin, 0x70);
-        assert_eq!(file.instance.children_end, 0x8);
+        assert_eq!(file.instance.children_container, 0x70);
         assert_eq!(file.instance.name, 0x68);
         assert_eq!(file.instance.name_field, 0x0);
-        assert_eq!(file.instance.class_name, 0x18);
+        assert_eq!(file.instance.class_descriptor, 0x18);
         assert_eq!(file.instance.class_name_field, 0x8);
         let dm = file.datamodel.as_ref().expect("datamodel section");
         assert_eq!(dm.fake_data_model_pointer, Some(0x940d350));
         assert_eq!(dm.fake_data_model_to_data_model, Some(0x1f8));
         // Flattened offsets carry through.
         let offsets = Offsets::from_file(&file);
-        assert_eq!(offsets.children_begin, 0x70);
+        assert_eq!(offsets.children_container, 0x70);
         assert_eq!(offsets.class_name_field, 0x8);
         assert_eq!(offsets.fake_data_model_pointer, Some(0x940d350));
     }

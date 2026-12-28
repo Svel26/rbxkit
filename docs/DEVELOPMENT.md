@@ -135,7 +135,7 @@ roughly weekly; published offsets may lag.
 4. **Commit** with prefix `offsets:`.
 5. **If no published offsets exist yet** for the new client: fall back to the
    pattern scanner (M3+) to re-derive the critical offsets
-   (`children_begin/end`, `name`, `class_name`, DataModel root chain), then
+   (`children_container`, `name`, `class_descriptor`, DataModel root chain), then
    file/flag the gap and use published sources once they catch up.
 
 ---

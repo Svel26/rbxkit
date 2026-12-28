@@ -4,12 +4,12 @@
   "platform": "windows-x64",
   "source": "https://www.rbxoffsets.com/ (verified tier, dumped 2026-12-24)",
   "retrievedAt": "2026-12-28",
+  "verifiedLive": "2026-12-28 — DataModel chain, name/class/children chains verified against a live client (placeId round-trip)",
   "instance": {
-    "children_begin": "0x70",
-    "children_end": "0x8",
+    "children_container": "0x70",
     "name": "0x68",
     "name_field": "0x0",
-    "class_name": "0x18",
+    "class_descriptor": "0x18",
     "class_name_field": "0x8",
     "parent": "0x60"
   },

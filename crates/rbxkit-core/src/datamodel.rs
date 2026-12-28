@@ -4,12 +4,15 @@
 //! §4). All instance field chains come from the loaded [`Offsets`]; nothing
 //! is hardcoded.
 //!
-//! Reference layout (verified against FedoraV3/roblox-external-sdk and
-//! rbxoffsets for `version-52ce6b53b208434f`):
-//! - children: `[addr+children_begin]` = start, `[addr+children_end]` = end
-//!   of an array of 16-byte `{ object, refcount }` slots;
+//! Reference layout (verified live on 2026-12-28 against
+//! `version-52ce6b53b208434f`; matches rbxoffsets' evidence notes):
+//! - children: `[addr+children_container]` → container object holding
+//!   `{ begin@+0x00, end@+0x08 }`; the array at `begin` is 16-byte
+//!   `{ object, refcount }` slots. (`[addr+0x08]` is a self-pointer, not
+//!   an end bound.)
 //! - name: SSO string at `[ [addr+name] + name_field ]`;
-//! - class:  SSO string at `[ [addr+class_name] + class_name_field ]`.
+//! - class: `[ [addr+class_descriptor] + class_name_field ]` → pointer to
+//!   an SSO string object holding the class name.
 //!
 //! Garbage guards (from the reference implementations):
 //! - `end <= begin` → no children (empty or freed);
@@ -198,13 +201,27 @@ fn read_class<R: MemReader>(mem: &R, offsets: &Offsets, addr: u64) -> Result<Str
     if descriptor < 0x1000 {
         return Ok(String::new());
     }
-    mem.read_string(descriptor + offsets.class_name_field)
+    // The descriptor holds a *pointer* to the string object at
+    // `class_name_field`; the SSO string itself lives at that pointer.
+    let string_object = mem.read_u64(descriptor + offsets.class_name_field)?;
+    if string_object < 0x1000 {
+        return Ok(String::new());
+    }
+    mem.read_string(string_object)
 }
 
 fn read_children<R: MemReader>(mem: &R, offsets: &Offsets, addr: u64) -> Result<Vec<u64>> {
-    let begin = mem.read_u64(addr + offsets.children_begin)?;
-    let end = mem.read_u64(addr + offsets.children_end)?;
-    if begin < 0x1000 || end <= begin {
+    // `[addr + children_container]` → container `{ begin@+0x00, end@+0x08 }`
+    // (rbxoffsets: "indirect array of stride 16"). The array at `begin` is
+    // 16-byte `{ object, refcount }` slots; every element's Parent points
+    // back to `addr` (verified live 2026-12-28).
+    let container = mem.read_u64(addr + offsets.children_container)?;
+    if container < 0x1000 {
+        return Ok(Vec::new());
+    }
+    let begin = mem.read_u64(container)?;
+    let end = mem.read_u64(container + 8)?;
+    if end <= begin {
         // Empty list, or freed/recycled memory: treat as no children.
         return Ok(Vec::new());
     }
