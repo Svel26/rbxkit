@@ -1,0 +1,164 @@
+# Roadmap
+
+Milestones are sequential; each has acceptance criteria that must pass before
+the next starts. Estimates assume one focused working session per milestone
+plus iteration on real games — they are order-of-magnitude, not promises.
+
+Current status legend: ⬜ planned · 🟨 in progress · ✅ done
+
+---
+
+## M0 — Spike: prove external reads work ⬜
+
+**Goal:** attach to a live Roblox client, read the DataModel root, and dump
+the instance tree (names + classes + children) to JSON.
+
+**Scope:**
+- Workspace skeleton: `Cargo.toml`, `rbxkit-core`, `rbxkit-cli` (compiles,
+  runs `rbx --help`).
+- `attach`: process enumeration, `OpenProcess(PROCESS_VM_READ)`, main window
+  rect, client version read.
+- `memory`: `read<T>` primitives + SSO string decode (unsafe boundary).
+- `offsets`: one hand-created offset file for the current client version
+  (values from offsets.imtheo.lol / reference SDK, verified live).
+- `datamodel`: children/name/class traversal with cycle + garbage guards.
+- CLI: `rbx attach`, `rbx tree [--depth] [--json]`.
+
+**Acceptance criteria:**
+- [ ] `rbx attach` reports PID, window, client version on a running game.
+- [ ] `rbx tree --depth 2` shows DataModel → services → one level of
+      children with correct names/classes on **2 different games**.
+- [ ] `rbx tree --json` output validates against the schema in
+      ARCHITECTURE.md §5.1.
+- [ ] Elevation failure produces a clear `HandleDenied` error, not a panic.
+
+**Risk:** the biggest unknown is whether published offsets match the current
+client. Mitigation: verify offset-by-offset during the spike; the reference
+SDK's `offsets.h` is the fallback source of truth for field layout.
+
+---
+
+## M1 — Dex-equivalent state ⬜
+
+**Goal:** full property access + live watching. After M1, rbxkit replaces
+Dex for observation purposes.
+
+**Scope:**
+- Property decoders per ARCHITECTURE.md §3.3 table (BasePart, Humanoid,
+  Player, Camera, Workspace, Lighting, Value*, base Instance props).
+- `rbx get <path> [property]` with `supported: false` reporting.
+- Parent pointers; path-based lookup (`Workspace.A.B.C`).
+- `rbx watch`: snapshot diffing, NDJSON event stream, `--paths`/`--hz`.
+- `rbx offsets update` (fetch + diff + write).
+- Live test harness (`--features live`) + smoke test automation (§6 of
+  DEVELOPMENT.md).
+
+**Acceptance criteria:**
+- [ ] `rbx get` returns correct values for every property in the §3.3 table
+      on 2 test games (verified against Studio).
+- [ ] `rbx watch --paths <health-path>` emits `property_changed` events
+      within 2 poll intervals of an actual in-game change.
+- [ ] `rbx offsets update` produces a committed diff for a new client
+      version.
+- [ ] `cargo test --features live` passes the smoke test end-to-end.
+
+---
+
+## M2 — Perception and action ⬜
+
+**Goal:** see the screen and act on it. The full sense→decide→act loop
+exists, memory-driven or CV-driven.
+
+**Scope:**
+- `vision`: DXGI capture (window crop), `BitBlt` fallback, color/blob/
+  template detection, `rbx shot`, `rbx vision find`.
+- `project`: camera CFrame + FOV from memory → world-to-screen projection
+  with visibility + distance (`rbx project <path>`).
+- `input`: scancode-based `SendInput` primitives (`rbx input key/click/move/
+  wheel`), focus handling, `--bg` PostMessage mode with documented limits.
+
+**Acceptance criteria:**
+- [ ] `rbx shot --window` captures the game at ≥ 30 fps sustained.
+- [ ] `rbx project <part>` returns screen coords within a few pixels of the
+      part's actual screen position (verified visually on 2 games).
+- [ ] `rbx input key W --hold 500` moves the character reliably;
+      `rbx input click` on a UI button activates it.
+- [ ] `rbx vision find --color <hex>` finds a known UI element in a test
+      game.
+
+---
+
+## M3 — Automation engine ⬜
+
+**Goal:** agents author cheats/automations as JSON recipes; no Rust needed
+for new behaviors.
+
+**Scope:**
+- `recipes`: DSL engine (conditions: memory/vision/time; actions:
+  input/wait/log/stop), `timeout_ms` + `on_fail` support, jitter, structured
+  logging.
+- `rbx run <recipe.json>` with progress output and clean Ctrl-C shutdown.
+- Re-attach on `HandleGone` (game rejoin / client update mid-run).
+- 3 example recipes in `recipes/`:
+  1. *auto-clicker*: click a projected DataModel target when its health < N.
+  2. *UI watcher*: act on a color-detected HUD element.
+  3. *grind loop*: walk-to + interact sequence using `project` + input.
+- (Backlog candidate, not required): `rbx scan` raw AOB pattern search and
+  the pattern-scanner offset-recovery path.
+
+**Acceptance criteria:**
+- [ ] Each example recipe completes a full cycle on a test game without
+      manual intervention.
+- [ ] A recipe survives a game rejoin (re-attaches and resumes or exits
+      cleanly with a clear message).
+- [ ] An agent (me) can author a new working recipe using only AGENTS.md +
+      the recipe schema, with no Rust changes. ← the real test
+
+---
+
+## M4 — Packaging and docs polish ⬜
+
+**Goal:** the "CLI + docs" deliverable is complete and usable by anyone
+(any agent, any human).
+
+**Scope:**
+- Release binary build + smoke test with it.
+- README quickstart finalized (install → first tree dump → first recipe).
+- AGENTS.md reviewed against actual CLI behavior (every example runs).
+- LICENSE (MIT), `--version`, `--help` polish, exit codes per
+  ARCHITECTURE.md §7.
+- Tag `v0.1.0`.
+
+**Acceptance criteria:**
+- [ ] Fresh-machine walkthrough from README works start to finish.
+- [ ] Every command example in all docs executes exactly as written.
+
+---
+
+## Backlog (post-v0.1, order TBD)
+
+| Item | Notes |
+|---|---|
+| `rbx scan` (raw AOB/byte patterns) | Machinery exists after M3 offset work; useful for hunting unknown values |
+| Pattern-scanner offset recovery | Auto re-derive critical offsets when published sources lag |
+| More property decoders | RemoteEvent/RemoteFunction refs, Attachment, Spring constraints, etc. — demand-driven |
+| `vision-opencv` feature | Full OpenCV (contours, DNN/YOLO) behind a cargo feature |
+| OCR for HUD text | `ocrs` (pure-Rust ONNX) preferred over tesseract dependency |
+| Open Cloud API-key auth | DataStores, server restarts, universe config via `rbx api` |
+| MCP server wrapper | Only if cross-agent portability (Claude Desktop etc.) becomes a need; CLI-first stays the core |
+| Multi-client support | Multiple Roblox windows (needs async re-evaluation) |
+| Webhook/Discord notifications | Pattern from tsb-auto-fisher; nice for long farm runs |
+| Dashboard GUI | tkinter/egui preview panel; polish-only |
+
+---
+
+## Risk register
+
+| Risk | Likelihood | Impact | Mitigation |
+|---|---|---|---|
+| Published offsets lag a client update | High (weekly client updates) | Blocks tree reads | `offsets update` + pattern-scanner recovery (M3 backlog) + clear `OffsetsNotFound` errors |
+| Hyperion starts flagging external reads | Low | Would force CV-only mode | VM_READ-only handle, no scans in hot paths; CV fallback already in design |
+| Property coverage insufficient for a target game | Medium | Cheats need unsupported props | `supported: false` reporting makes gaps visible; decoders are demand-driven and cheap to add |
+| Input flakiness across games | Medium | Unreliable automations | Scancode SendInput as default; jitter; retry/verify patterns from tsb-auto-fisher |
+| ToS enforcement on botting accounts | Low–Medium | Alt-account risk | Documented; read-only posture minimizes signal |
+| Scope creep toward "internal" features (writes, Lua) | Medium | Design drift | Non-goals in ARCHITECTURE.md §1 are explicit; revisit only with a concrete case |

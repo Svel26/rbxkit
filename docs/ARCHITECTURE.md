@@ -1,0 +1,432 @@
+# Architecture
+
+This document is the source of truth for how rbxkit works. It is written
+docs-first: implementation (starting at M0) must conform to this, and any
+deviation must update this file in the same change.
+
+---
+
+## 1. Goals and non-goals
+
+### Goals
+1. **Full external observation** of any running Roblox game: the complete
+   instance tree with properties — the equivalent of what Dex Explorer shows —
+   without injecting anything into the client.
+2. **Live state awareness**: detect changes (property writes by the game,
+   players joining/leaving, instances appearing) as an event stream.
+3. **Perception beyond the DataModel**: screen capture and computer vision for
+   things memory can't see (HUDs, effects, other renderers).
+4. **Action via OS-level input only**: `SendInput` (foreground) and
+   `PostMessage` (background). No code inside the process.
+5. **Agent-friendly**: a single CLI with predictable JSON output, plus a
+   declarative recipe format AI agents can author and execute.
+
+### Non-goals
+- **No memory writes.** Not in v1, not as an escape hatch. (Revisit only if a
+  concrete use case demands it and stealth analysis says it's safe.)
+- **No Lua execution.** We don't need an executor; we read state and act via
+  input.
+- **No raw heap dumping as the primary mode.** "Memory mapping" means the
+  *structured* instance tree + decoded properties. Raw byte/AOB scanning exists
+  only as a maintenance tool (offset recovery) and an optional bonus command.
+- **No server-side features.** We observe/act on one client at a time.
+  (Roblox Open Cloud metadata is read-only auxiliary data.)
+- **Cross-platform is out of scope.** Windows x64 only (the Roblox player is
+  a Windows process; the memory layout knowledge is Windows-specific).
+
+### Hard constraints imposed by the environment
+- Roblox client = `RobloxPlayerBeta.exe`, 64-bit, protected by Hyperion/Byfron.
+- We must not allocate memory in the target, create threads in it, or write to
+  it. `OpenProcess` with `PROCESS_VM_READ` only.
+- If the Roblox client runs elevated, our process must be elevated too, or
+  every read fails silently at the API level.
+
+---
+
+## 2. System overview
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│                          rbx CLI (`rbx`)                            │
+│   attach · tree · get · watch · shot · vision · project · input    │
+│   run · api · offsets                                               │
+└──────────────┬──────────────────────────────────────────────────────┘
+               │
+┌──────────────▼──────────────────────────────────────────────────────┐
+│                         rbxkit-core (library)                       │
+│                                                                     │
+│  ┌─────────┐  ┌─────────┐  ┌───────────┐  ┌──────────────────────┐  │
+│  │ attach  │─▶│ memory  │─▶│ datamodel │─▶│ watch (diff engine)  │  │
+│  │ (win32) │  │ (RPM)   │  │ (tree +   │  │ → NDJSON events      │  │
+│  └─────────┘  └────┬────┘  │  props)   │  └──────────────────────┘  │
+│                    │       └───────────┘                             │
+│  ┌─────────┐       │       ┌───────────┐  ┌──────────────────────┐  │
+│  │ offsets │───────┘       │ vision    │  │ input (SendInput /   │  │
+│  │ (JSON,  │  (pointer     │ (DXGI +   │  │ PostMessage)         │  │
+│  │ per-ver)│   chains)     │ CV)       │  └──────────────────────┘  │
+│  └─────────┘               └───────────┘                            │
+│                                    │                                 │
+│  ┌─────────┐               ┌───────▼───────┐                        │
+│  │ gameapi │               │ recipes       │                        │
+│  │ (web)   │               │ (DSL engine)  │                        │
+│  └─────────┘               └───────────────┘                        │
+└─────────────────────────────────────────────────────────────────────┘
+               │ ReadProcessMemory        │ SendInput/PostMessage
+┌──────────────▼──────────────┐  ┌────────▼─────────────────────────┐
+│ RobloxPlayerBeta.exe (64b)  │  │ Windows input queue / HWND msgs  │
+│  (read-only observations)   │  │ (Roblox window focused or not)   │
+└─────────────────────────────┘  └──────────────────────────────────┘
+```
+
+Dependency direction is strictly one-way:
+
+```
+cli → recipes → { datamodel, vision, input }
+datamodel → memory → attach
+watch → datamodel
+offsets → (loaded by) memory
+gameapi → (independent, HTTP only)
+```
+
+---
+
+## 3. Module design
+
+### 3.1 `attach`
+- Enumerate processes for `RobloxPlayerBeta.exe` (and `RobloxPlayer.exe`
+  fallback); if multiple, pick the one with a visible main window and report
+  all candidates.
+- `OpenProcess(PROCESS_VM_READ, false, pid)` — **VM_READ only**, never
+  `PROCESS_ALL_ACCESS` (smaller right = less suspicious, and it enforces the
+  read-only guarantee at the OS level).
+- Locate the main window (`EnumWindows` + visibility/owner checks), record its
+  rect for vision cropping and input targeting.
+- Read the client version (PE file version info) — this selects the offset
+  file.
+- Failure modes are explicit: `ProcessNotFound`, `HandleDenied` (→ elevation
+  problem), `NoMainWindow`.
+
+### 3.2 `memory`
+The only module containing `unsafe`. Everything above it is safe Rust over
+`Result`/`Option`.
+
+- `read<T>(addr) -> Result<T>` for `u8/u16/u32/u64/i32/f32/f64/pointer`.
+- **Batched reads**: pointer-chain resolution coalesces adjacent reads where
+  possible; a small LRU cache (keyed by address) absorbs repeated reads during
+  tree walks.
+- **Roblox SSO string decoding** (from the `roblox-external-sdk` reference):
+  ```text
+  struct FRobloxString {
+      union { char inline_buf[0x10]; char* heap_ptr; }  // +0x00
+      size_t length;                                     // +0x10
+      size_t capacity;                                  // +0x18
+  }
+  ```
+  - `length < 0x10` → read inline buffer.
+  - otherwise → follow `heap_ptr`.
+  - `length == 0 || length > 0x100` → treat as failed read (sentinel), never
+    panic. Public API surfaces failure as `Err(StringReadError)`, not `"unknown"`
+    (the sentinel is an internal detail).
+- **Vector/array reading** with sanity bounds: element count above a configured
+  max (default 0x1000) is treated as garbage, matching the reference SDK's
+  guard against corrupted end-pointers.
+- All reads go through a `MemReader` trait so unit tests can run against mock
+  buffers without a live game.
+
+### 3.3 `datamodel` (the Dex-equivalent)
+- `Instance { addr: usize }` — a remote object reference, never dereferenced
+  eagerly.
+- Tree traversal (offsets from the `offsets` module, per client version):
+  - children: begin/end pointer pair on the instance (reference layout:
+    `[addr+0x70]` begin, `[addr+0x8]` end; array of `{object, refcount}`
+    pairs) — **verify against current client at M0**; values are
+    version-specific.
+  - name: `[[addr+0x68] + 0x00]` → SSO string (reference layout).
+  - class name: `[[addr+0x18] + 0x08]` → SSO string (reference layout).
+  - parent: single pointer field (offset TBD at M0).
+- **Cycle guard**: visited-set by address during full-tree walks.
+- **Depth and count limits** with explicit truncation markers in output
+  (`"truncated": true`) so agents can tell "no children" from "stopped at
+  depth".
+- **Property decoders** (v1 scope):
+  | Class | Properties |
+  |---|---|
+  | `Instance` (base) | `Name`, `ClassName`, `Parent`, `Archivable`, `RobloxLocked` |
+  | `BasePart` | `CFrame`, `Size`, `Color`, `Transparency`, `Anchored`, `CanCollide`, `Material`, `Position`, `Rotation` |
+  | `Humanoid` | `Health`, `MaxHealth`, `WalkSpeed`, `JumpPower`, `Team` |
+  | `Player` | `Name`, `UserId`, `Character`, `Team`, `Neutral` |
+  | `Camera` | `CFrame`, `FieldOfView`, `CameraType` |
+  | `Workspace` | `CurrentCamera`, `FallenPartsDestroyHeight`, distributed-time helpers |
+  | `Lighting` | `Ambient`, `Brightness`, `OutdoorAmbient`, `ClockTime`, `EnvironmentalThresholdIllumination` |
+  | `Value*` | `.Value` for all `Value` subclasses |
+  | `Model/Folder` | tree-only (children) |
+  - Unsupported property types are reported as
+    `{ "supported": false, "class": "...", "property": "..." }` — never
+    guessed. New decoders are added per demand (see roadmap backlog).
+- **Output formats**: human table (default) and `--json` (machine). JSON tree
+  schema is defined in §5.
+
+### 3.4 `offsets`
+- Offsets live in `offsets/<clientVersion>.json` files, committed to the repo.
+  **No offsets are ever hardcoded in Rust code.**
+- Schema:
+  ```json
+  {
+    "clientVersion": "version-abc123...",
+    "source": "https://offsets.imtheo.lol/",
+    "retrievedAt": "2026-12-28",
+    "instance": { "children_begin": "0x70", "children_end": "0x8",
+                  "name": "0x68", "class_name": "0x18" },
+    "datamodel": { "...": "..." },
+    "checksum": "sha256:..."
+  }
+  ```
+- Lookup: `attach` reads the client version → load matching offset file →
+  error `OffsetsNotFound(version)` with instructions if missing.
+- `rbx offsets update`: fetch from primary source (offsets.imtheo.lol),
+  fallback rbxoffsets.com; diff against the previous file for the same
+  version; write new file; print a summary of changed offsets.
+- **Recovery path** (M3+): if published offsets lag a client update, a
+  built-in pattern scanner (AOB signatures over the module's `.text`) can
+  re-derive the critical offsets. Reference implementations exist in Rust
+  (`LostZenom/Rust-Roblox-Pattern-Scanner`) and C++ (NOPDump, RbxDumperV2).
+
+### 3.5 `watch`
+- Polls a configured set of paths (or the whole tree at a low rate) on a
+  background thread; diffs against the previous snapshot.
+- Emits **NDJSON events** (schema in §5) to stdout or a file.
+- Change detection:
+  - property change → re-read the property at watched paths; compare decoded
+    values (numeric epsilon for floats).
+  - instance added/removed → children-set diff per parent.
+  - player added/left → `Players` children diff (cheap, always-on candidate).
+- Poll interval is configurable (`--hz`), default 4 Hz for path-watch, 0.5 Hz
+  for whole-tree watch (tree walks are the expensive operation).
+- Watch is stateless across runs (no persistence in v1).
+
+### 3.6 `vision`
+- **Capture**: DXGI Desktop Duplication (via the `windows` crate directly or
+  `dxgi-capture-rs`), cropped to the Roblox window rect from `attach`.
+  Fallback: `BitBlt` of the window DC (slower, works when duplication is
+  unavailable).
+- **Detection primitives** (v1, pure Rust `image` crate):
+  - color thresholding (exact + tolerance) → bounding boxes of matching blobs
+  - connected-component blob filtering (min/max pixel count)
+  - template matching (normalized cross-correlation) with a similarity
+    threshold
+- **Optional feature `vision-opencv`**: full OpenCV bindings
+  (`twistedfall/opencv-rust`) for advanced use ( contours, Hough, DNN/YOLO).
+  Off by default because its build is heavy; the CLI works without it.
+- `rbx shot` writes PNG; `rbx vision find` prints detections as JSON
+  (box, score, centroid).
+
+### 3.7 `project` (memory-driven perception — the killer feature)
+- Read `Workspace.CurrentCamera.CFrame` + `FieldOfView` from memory.
+- Read the target instance's pivot (`PrimaryCFrame`/`Position`).
+- World → screen projection (standard perspective divide):
+  ```text
+  camSpace = camera.CFrame:PointToObjectSpace(target)
+  if camSpace.Z >= nearClip → not visible
+  ndc.x = (camSpace.X / -camSpace.Z) / (tan(fov/2) * aspect)
+  ndc.y = (camSpace.Y / -camSpace.Z) / tan(fov/2)
+  screen = window_origin + ((ndc.x + 1) / 2 * width,
+                            (1 - ndc.y) / 2 * height)
+  ```
+- Output includes visibility, distance, and screen coords — this replaces CV
+  for anything that exists in the DataModel, and it's exact.
+- Caveat documented in AGENTS.md: only works for objects present in the
+  client's DataModel at read time; effects/HUDs need `vision`.
+
+### 3.8 `input`
+- **Foreground mode (default)**: `SendInput` with **scancodes** (DirectInput
+  style), not virtual-key codes — games frequently ignore VK-based injection.
+  Primitives: `key_down/key_up/press(hold_ms)`, `move_to(x, y)` (absolute,
+  with optional relative deltas for camera look), `click(button, x, y)`,
+  `wheel(delta)`.
+- **Background mode (`--bg`)**: `PostMessage`/`SendMessage` to the Roblox HWND.
+  Documented limitations: keyboard events usually work; mouse movement for
+  camera rotation is unreliable (Roblox consumes raw input for look). Use for
+  "keep using my PC" scenarios only.
+- Optional inter-input jitter (configurable, default on for recipes) to avoid
+  perfectly periodic input patterns.
+- Focus handling: `rbx input` warns (and `--focus` forces) activating the
+  Roblox window in foreground mode.
+
+### 3.9 `gameapi`
+- Thin HTTP client (reqwest) for Roblox public/Open-Cloud-adjacent endpoints:
+  - place → universe mapping, place details (`games.roblox.com`,
+    `apis.roblox.com` public endpoints)
+  - server lists for a place (job IDs, player counts)
+  - universe/place metadata for README-style reports
+- Auth: none required in v1 (public endpoints). Open Cloud API-key support is
+  backlog (needed for DataStores etc.).
+- Purely auxiliary — the automation path never depends on it.
+
+### 3.10 `recipes`
+- JSON DSL (§5). The engine resolves each step's condition against
+  `datamodel`/`vision`, executes `input` actions, loops at `every_ms`,
+  and logs structured progress.
+- Conditions have an optional `timeout_ms` and an optional `on_fail` branch
+  (per the AGENTS.md recipe checklist).
+- Recipes are pure data — agents author them as files; `rbx run` executes.
+  No Rust needed to create new automations.
+
+---
+
+## 4. Crate choices
+
+| Concern | Crate | Notes |
+|---|---|---|
+| Win32 API | `windows` (windows-rs) | Official; `OpenProcess`, `ReadProcessMemory`, `SendInput`, `PostMessage`, DXGI, window enum |
+| Screen capture | `windows` DXGI duplication (or `dxgi-capture-rs`) | High perf; `BitBlt` fallback |
+| Images | `image` | v1 detection primitives; PNG output |
+| OpenCV (optional) | `opencv` (twistedfall) | Behind `vision-opencv` feature; heavy build |
+| CLI | `clap` (derive) | Subcommands mirror the surface in README |
+| Serialization | `serde`, `serde_json` | Tree dumps, events, offsets, recipes |
+| HTTP | `reqwest` (rustls) | gameapi only |
+| Errors | `thiserror` (lib) / `anyhow` (cli) | Convention in DEVELOPMENT.md |
+| Logging | `tracing` + `tracing-subscriber` | Structured logs for recipe runs |
+
+**No async runtime in v1.** The watch loop and recipe engine are plain
+threads + channels; the workload is one process, one window, low rates.
+Re-evaluate only if multiple clients or high-rate event streams are needed.
+
+---
+
+## 5. Data formats
+
+### 5.1 Tree dump (`rbx tree --json`)
+```json
+{
+  "clientVersion": "version-4ea8e85481e34f46",
+  "capturedAt": "2026-12-28T12:00:00Z",
+  "durationMs": 412,
+  "truncated": false,
+  "root": {
+    "name": "DataModel",
+    "class": "DataModel",
+    "path": "",
+    "children": [
+      {
+        "name": "Workspace",
+        "class": "Workspace",
+        "path": "Workspace",
+        "children": [
+          { "name": "SpawnLocation", "class": "SpawnLocation",
+            "path": "Workspace.SpawnLocation", "children": [] }
+        ]
+      }
+    ]
+  }
+}
+```
+Properties are fetched lazily per-node only when requested (`--props` or via
+`get`), so tree dumps stay fast on huge worlds.
+
+### 5.2 Property read (`rbx get --json`)
+```json
+{
+  "path": "Workspace.SpawnLocation",
+  "property": "CFrame",
+  "supported": true,
+  "type": "CFrame",
+  "value": { "position": { "x": 0, "y": 3, "z": 0 },
+             "rotation": { "m11": 1, "m22": 1, "m33": 1 } }
+}
+```
+Unsupported: `{ "supported": false, "class": "Humanoid", "property": "SomeNewProp" }`.
+
+### 5.3 Watch events (NDJSON, one object per line)
+```json
+{"ts":"...","event":"property_changed","path":"Workspace.Mob.Humanoid.Health","old":100.0,"new":75.5}
+{"ts":"...","event":"instance_added","path":"Workspace.Mob","class":"Model"}
+{"ts":"...","event":"instance_removed","path":"Workspace.Mob","class":"Model"}
+{"ts":"...","event":"player_joined","name":"Player1","userId":123}
+{"ts":"...","event":"player_left","name":"Player2","userId":456}
+```
+
+### 5.4 Recipe format
+```json
+{
+  "name": "auto-farm",
+  "every_ms": 500,
+  "max_iterations": 0,
+  "steps": [
+    {
+      "id": "attack",
+      "when": { "memory": { "path": "Workspace.Mob.Humanoid.Health", "lt": 100 } },
+      "timeout_ms": 5000,
+      "on_fail": "continue",
+      "then": { "input": { "click": { "project": "Workspace.Mob" } } }
+    },
+    {
+      "id": "interact",
+      "when": { "vision": { "color": "#ff0000", "min_px": 50, "tolerance": 20 } },
+      "then": { "input": { "key": "E", "hold_ms": 100 } }
+    }
+  ]
+}
+```
+Condition types: `memory` (ops: `eq/ne/lt/lte/gt/gte/exists/changed`),
+`vision` (`color`/`template`/`blob`), `time` (`elapsed_ms`).
+Action types: `input` (`key`/`click`/`move`/`wheel`, optional `jitter_ms`),
+`wait`, `log`, `stop`.
+
+---
+
+## 6. Stealth analysis (Hyperion/Byfron posture)
+
+What Hyperion/Byfron looks for (per public research): injected code/modules,
+hooked function pointers, modified memory pages, executors writing memory.
+
+rbxkit's posture:
+- **No allocation, no threads, no writes in the target.** The client sees only
+  a process handle opened with `PROCESS_VM_READ`.
+- **Targeted reads along known pointer chains** — no bulk `.text`/heap scans
+  in hot paths (the optional M3 pattern scanner does scan `.text`, but only
+  on demand during offset recovery, not during gameplay).
+- **Input indistinguishability**: `SendInput` events carry the
+  `LLMHF_INJECTED` flag — detectable by low-level hooks, but this is the same
+  path a keyboard driver uses and Roblox's own anti-cheat does not act on it
+  in practice. Timing jitter in recipes further blurs periodicity.
+- **Known residual risks** (documented, accepted):
+  - Server-side anti-cheat can still infer botting from behavior.
+  - Roblox ToS technically disallows third-party input; alt-account advice.
+  - A future client could add handle-scanning; nothing we can do beyond
+    keeping the handle minimal (VM_READ only).
+
+---
+
+## 7. Failure semantics
+
+- Every remote read is fallible: `Result<T, MemError>`; short reads and
+  invalid addresses are errors, never panics.
+- Garbage guards (end ≤ start, count > max, string length > 0x100) produce
+  `Err(GarbageRead)` so callers can distinguish "empty" from "corrupted
+  offsets" — this distinction drives the troubleshooting table in AGENTS.md.
+- The CLI maps errors to exit codes: `0` ok, `1` runtime error, `2` attach
+  failure, `3` offsets missing/stale, `4` bad arguments. Agents branch on
+  these.
+- No partial-JSON surprises: `--json` output is always one complete document
+  (or NDJSON line) even on mid-walk failure; failures are reported in-band
+  (`"error": ...`) rather than by breaking the stream.
+
+---
+
+## 8. References (research basis)
+
+- `FedoraV3/roblox-external-sdk` (C++23) — SSO string layout, instance field
+  chains, sanity guards. Ported concepts, not code.
+- `lolct/RobloxMemoryAPI` (Python, MIT) — DataModel API shape
+  (`client.DataModel.Players.LocalPlayer...`), external-mode design from the
+  Dig Macro project.
+- `offsets.imtheo.lol` and `rbxoffsets.com` — published per-client offsets.
+- `LostZenom/Rust-Roblox-Pattern-Scanner`, NOPDump, RbxDumperV2 — offset
+  re-derivation references.
+- `SonicKinder/tsb-auto-fisher` — no-injection CV bot reference: dual input
+  backends (SendInput / PostMessage), detection robustness patterns, retry
+  logic.
+- `twistedfall/opencv-rust`, `dxgi-capture-rs`, `windows` crate — Rust
+  ecosystem verification (Dec 2026).
+- Hyperion/Byfron public analyses (kytech.cloud, unknowncheats threads) —
+  external-read detection posture.

@@ -1,0 +1,205 @@
+# Development
+
+How to set up, build, test, and extend rbxkit. Architecture rationale lives in
+[ARCHITECTURE.md](ARCHITECTURE.md); milestone plan in [ROADMAP.md](ROADMAP.md).
+
+---
+
+## 1. Toolchain
+
+- **Rust**: stable, `x86_64-pc-windows-msvc` (default on Windows with
+  rustup). No nightly required.
+- **Visual Studio Build Tools** (MSVC linker + Windows SDK) — required by the
+  `windows` crate ecosystem.
+- **git** for version control.
+- **Optional**: OpenCV (only for the `vision-opencv` feature; skip it for
+  normal development — the default build doesn't need it).
+- **A Roblox game running** for any live testing (the spike and most manual
+  verification).
+
+Verify setup:
+
+```powershell
+rustc --version        # 1.75+ expected
+cargo --version
+```
+
+---
+
+## 2. Repository layout
+
+```text
+rbxkit/
+├── Cargo.toml              # workspace manifest
+├── README.md
+├── AGENTS.md               # agent usage contract
+├── docs/
+│   ├── ARCHITECTURE.md     # this doc's companion: design source of truth
+│   ├── DEVELOPMENT.md      # this file
+│   └── ROADMAP.md          # milestones, acceptance criteria, backlog
+├── crates/
+│   ├── rbxkit-core/        # library: attach, memory, datamodel, offsets,
+│   │                       #   watch, vision, input, gameapi, recipes
+│   │   └── src/
+│   │       ├── attach.rs
+│   │       ├── memory/     # ONLY unsafe lives here (MemReader trait + impl)
+│   │       ├── datamodel/  # Instance, tree walk, property decoders
+│   │       ├── offsets/    # offset file loading/lookup
+│   │       ├── watch/      # snapshot diff → NDJSON events
+│   │       ├── vision/     # capture + detection (opencv behind feature)
+│   │       ├── input/      # SendInput / PostMessage
+│   │       ├── gameapi/    # Roblox HTTP metadata
+│   │       └── recipes/    # DSL engine
+│   └── rbxkit-cli/         # `rbx` binary (clap subcommands, one per module)
+├── offsets/                # <clientVersion>.json offset files (committed)
+└── recipes/                # example + user automation recipes (JSON)
+```
+
+The workspace skeleton (Cargo.toml + empty crate stubs that compile) is
+created as the first step of M0.
+
+---
+
+## 3. Build and run
+
+```powershell
+# build everything
+cargo build --workspace
+
+# run the CLI against a live game
+cargo run -p rbxkit-cli -- attach
+cargo run -p rbxkit-cli -- tree --depth 2
+
+# release build (M4)
+cargo build --workspace --release
+```
+
+During development, prefer `cargo run -p rbxkit-cli -- <cmd>` over
+installing; add an alias if it gets tedious:
+
+```powershell
+# optional convenience (your profile)
+function rbx { cargo run -p rbxkit-cli -- $args }
+```
+
+---
+
+## 4. Conventions
+
+### Code
+- **`unsafe` is confined to `crates/rbxkit-core/src/memory/`.** Everything
+  above that boundary is safe Rust. Any new `unsafe` outside `memory/` needs
+  a comment justifying it.
+- **Read-only guarantee**: no function in the public API takes `&mut` to
+  target memory or exposes a write path. The `MemReader` trait has no write
+  method; keep it that way (see ARCHITECTURE.md §1).
+- **Errors**: `thiserror` enums in `rbxkit-core` (one enum per module or a
+  single `CoreError` with variants); `anyhow` with context in the CLI. Never
+  `unwrap()`/`expect()` in library code paths that touch remote memory.
+- **No hardcoded offsets anywhere in Rust.** All engine offsets load from
+  `offsets/*.json` keyed by client version. (Property *decoding logic* is
+  code; property *addresses/offsets* are data.)
+- **JSON output stability**: anything under `--json` is a public contract for
+  agents. Change schemas deliberately and bump a `schemaVersion` field when
+  they change incompatibly.
+- Formatting/lints: `rustfmt` + `clippy` (default warnings are fine; don't
+  fight clippy pedantically, but don't `#[allow]` to silence real issues).
+
+### Commits
+- Conventional commits: `feat:`, `fix:`, `docs:`, `refactor:`, `test:`,
+  `offsets:` (offset file updates get their own prefix).
+- One milestone = tagged release (`v0.1.0-m0`, etc.) at M4+; until then,
+  tags are optional.
+
+### Testing against live games
+- Live tests are gated behind a `live` cargo feature or an env var
+  (`RBXKIT_LIVE=1`) so `cargo test` on a machine without Roblox still passes.
+- Keep a list of 2–3 test games (your own games are ideal — you can add
+  instrumentation) and verify every datamodel/vision change against at least
+  one of them. Record which games were used in the PR/commit notes.
+
+---
+
+## 5. Offset maintenance workflow
+
+This is the single most common maintenance task. Roblox updates its client
+roughly weekly; published offsets may lag.
+
+1. **Detect**: `rbx attach` prints the client version. If `rbx tree` yields
+   empty children or `unknown` names while attach succeeds → offsets are
+   stale for that version.
+2. **Update**: `rbx offsets update` fetches from offsets.imtheo.lol
+   (primary) / rbxoffsets.com (fallback), writes
+   `offsets/<clientVersion>.json`, and prints a diff vs. the previous file.
+3. **Verify**: run the live smoke test (§6) on a test game.
+4. **Commit** with prefix `offsets:`.
+5. **If no published offsets exist yet** for the new client: fall back to the
+   pattern scanner (M3+) to re-derive the critical offsets
+   (`children_begin/end`, `name`, `class_name`, DataModel root chain), then
+   file/flag the gap and use published sources once they catch up.
+
+---
+
+## 6. Smoke test (run after any memory-layer or offset change)
+
+With a Roblox game open:
+
+```text
+1. rbx attach                  → process, PID, window, client version printed
+2. rbx tree --depth 1          → DataModel with services (Workspace, Players,
+                                Lighting, ...) and non-zero children counts
+3. rbx get Players.LocalPlayer.Name → your username
+4. rbx get Workspace.CurrentCamera.CFrame → plausible CFrame (numbers, not NaN)
+5. rbx shot --window           → PNG matching the game window
+6. rbx input key W --hold 200  → character walks (verify in game)
+```
+
+Automate this as `cargo test --features live -- --ignored` once M1 lands
+(the live test harness is part of M1 acceptance criteria).
+
+---
+
+## 7. Debugging guide
+
+| Symptom | Likely cause | What to do |
+|---|---|---|
+| `attach: process not found` | Game not running / process renamed | Check Task Manager; extend the process-name list in `attach.rs` |
+| `attach: handle denied` | Roblox elevated, rbx not | Run the shell/rbx elevated |
+| All names `unknown`, classes fine (or vice versa) | Name vs class-name offset wrong | Diff offsets file against the reference SDK layout; re-derive |
+| Tree dumps, all children counts 0 | Children begin/end offset moved | Most common post-update break; `rbx offsets update` |
+| Reads succeed but values look like garbage | Wrong pointer-chain step | Step through the chain manually in a debugger session; compare with `roblox-external-sdk` offsets.h |
+| `MemError::ShortRead` on some addresses | Page not readable / address stale | Normal for speculative reads — callers must handle; not a bug if guarded |
+| Vision finds nothing on a bright scene | Color tolerance too tight | Raise tolerance; prefer `rbx project` when the object is in the DataModel |
+| Input does nothing in-game | Window unfocused or VK-vs-scancode issue | Focus Roblox; confirm input uses scancodes (ARCHITECTURE.md §3.8) |
+| `--bg` clicks land but camera won't turn | PostMessage limitation (known) | Use foreground mode for camera work |
+| Tool works, then stops working mid-session | Client self-update or game rejoin changed PID | Re-run `rbx attach`; recipes should re-attach on `HandleGone` |
+
+### Useful references while debugging memory layouts
+- `FedoraV3/roblox-external-sdk` → `offsets.h`, `structs.h`, `memory.cpp`
+- `lolct/RobloxMemoryAPI` → `robloxmemoryapi.py` (Python equivalent logic)
+- offsets.imtheo.lol — current published offsets to diff against
+
+---
+
+## 8. Adding a property decoder (common task)
+
+1. Find the class + property in a test game via Roblox Studio (or Dex if you
+   have an executor handy for comparison).
+2. Locate the field offset for the current client version (offsets source or
+   pattern scan); add it to the relevant class section in
+   `offsets/<version>.json`.
+3. Implement the decoder in `crates/rbxkit-core/src/datamodel/properties/`:
+   read via `MemReader`, decode to a JSON-friendly value, handle the
+   "not present" case as `supported: false`.
+4. Add a live test (gated) asserting the value against a known game state.
+5. Update the property table in ARCHITECTURE.md §3.3.
+
+---
+
+## 9. Release process (M4)
+
+1. `cargo build --release` → `target/release/rbx.exe`.
+2. Smoke test (§6) with the release binary.
+3. Tag `vX.Y.Z`; attach the binary + `offsets/` snapshot to a GitHub release
+   (or distribute via your channel of choice).
+4. Finalize LICENSE (MIT) and the README quickstart.
