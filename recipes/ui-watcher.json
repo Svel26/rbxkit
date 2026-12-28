@@ -1,0 +1,39 @@
+{
+  "name": "ui-watcher",
+  "every_ms": 750,
+  "max_iterations": 0,
+  "steps": [
+    {
+      "id": "click-highlight-ui",
+      "when": {
+        "vision": {
+          "color": "#14c8ff",
+          "tolerance": 35,
+          "min_px": 500
+        }
+      },
+      "timeout_ms": 10000,
+      "on_fail": "continue",
+      "then": [
+        {
+          "log": "detected matching UI element — clicking centroid"
+        },
+        {
+          "input": {
+            "click": {
+              "vision": true
+            },
+            "hold_ms": 30,
+            "jitter_ms": 40
+          }
+        },
+        {
+          "wait": {
+            "ms": 500,
+            "jitter_ms": 150
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "name": "auto-clicker",
+  "every_ms": 500,
+  "max_iterations": 0,
+  "steps": [
+    {
+      "id": "click-target-when-damaged",
+      "when": {
+        "memory": {
+          "path": "Workspace.Mob.Humanoid.Health",
+          "lt": 100
+        }
+      },
+      "timeout_ms": 5000,
+      "on_fail": "continue",
+      "then": [
+        {
+          "log": "target damaged — clicking projected position"
+        },
+        {
+          "input": {
+            "click": {
+              "project": "Workspace.Mob"
+            },
+            "button": "left",
+            "hold_ms": 30,
+            "jitter_ms": 25
+          }
+        }
+      ]
+    }
+  ]
+}

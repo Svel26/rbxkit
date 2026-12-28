@@ -136,7 +136,7 @@ exists, memory-driven or CV-driven.
 
 ---
 
-## M3 — Automation engine ⬜
+## M3 — Automation engine 🟨
 
 **Goal:** agents author cheats/automations as JSON recipes; no Rust needed
 for new behaviors.
@@ -157,10 +157,20 @@ for new behaviors.
 **Acceptance criteria:**
 - [ ] Each example recipe completes a full cycle on a test game without
       manual intervention.
+      (`ui-watcher.json` verified live `--dry-run --ndjson` matching the
+      cyan `Index` button on Steal An Egg; all 3 committed recipes
+      parse & validate in unit tests. Full live run of `auto-clicker.json`
+      and `grind-loop.json` with game-specific target paths remaining.)
 - [ ] A recipe survives a game rejoin (re-attaches and resumes or exits
       cleanly with a clear message).
-- [ ] An agent (me) can author a new working recipe using only AGENTS.md +
+      (Re-attach recovery loop implemented and unit-tested with
+      `MockSession` dropping its handle mid-run; live game-rejoin check
+      remaining.)
+- [x] An agent (me) can author a new working recipe using only AGENTS.md +
       the recipe schema, with no Rust changes. ← the real test
+      (✓ 2026-12-28: authored `m3-toggle-index.json` with no Rust changes;
+      opened and closed `Pet Index` end-to-end on Steal An Egg via
+      `rbx run --focus --ndjson`, exit 0.)
 
 ---
 
