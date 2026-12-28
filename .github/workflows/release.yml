@@ -40,7 +40,7 @@ jobs:
           Copy-Item target/release/rbx.exe $stage/rbx.exe
           Copy-Item -Recurse offsets "$stage/offsets"
           New-Item -ItemType Directory -Force -Path "$stage/python" | Out-Null
-          Copy-Item python/rbxkit.py "$stage/python/rbxkit.py"
+          Copy-Item python/rbxkit.py, python/nav.py "$stage/python/"
           Copy-Item -Recurse scripts "$stage/scripts"
           Copy-Item README.md, AGENTS.md, LICENSE $stage/
 
