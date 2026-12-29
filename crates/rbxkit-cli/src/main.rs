@@ -21,10 +21,11 @@ use rbxkit_core::datamodel::{self, TreeOptions};
 use rbxkit_core::error::{Error, Result};
 use rbxkit_core::input;
 use rbxkit_core::memory::Memory;
+use rbxkit_core::nav::{self, LivePlanRequest, NavMode, PlanOptions};
 use rbxkit_core::offsets::{
     self as offsets_loader, DataModelSection, InstanceSection, OffsetFile, Offsets,
 };
-use rbxkit_core::project::{self, Viewport};
+use rbxkit_core::project::{self, Vec3, Viewport};
 use rbxkit_core::props::{self, GetResult};
 use rbxkit_core::session::{self, LiveSession};
 use rbxkit_core::time::{utc_now_rfc3339, Timer};
@@ -192,6 +193,57 @@ enum Command {
         /// Force background PostMessage mode for all input actions
         #[arg(long)]
         bg: bool,
+    },
+    /// Navigation and path planning
+    Nav {
+        #[command(subcommand)]
+        command: NavCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum NavCommand {
+    /// Plan a path using the Rust 3-tier planner (no input sent)
+    Plan {
+        /// Optional goal world coordinates: X Y Z
+        #[arg(num_args = 0..=3, allow_negative_numbers = true, value_names = ["X", "Y", "Z"])]
+        coords: Vec<f64>,
+        /// DataModel path whose .Position is the goal
+        #[arg(long)]
+        target: Option<String>,
+        /// Optional start coordinate override ("x,y,z")
+        #[arg(long, allow_hyphen_values = true)]
+        start: Option<String>,
+        /// Planner mode: auto, direct, grid25d, or surface3d
+        #[arg(long, default_value = "auto")]
+        mode: String,
+        /// Grid / surface sample spacing in studs
+        #[arg(long, default_value_t = 2.0)]
+        cell_size: f64,
+        /// World snapshot radius around start/goal midpoint
+        #[arg(long, default_value_t = 160.0)]
+        radius: f64,
+        /// Skip decoding Workspace.Terrain SmoothGrid voxels
+        #[arg(long)]
+        no_terrain: bool,
+        /// Optional Tier 2 debug PNG output path
+        #[arg(long)]
+        debug_png: Option<PathBuf>,
+        /// Sleep this many ms between two snapshots to seed moving-part velocities
+        #[arg(long, default_value_t = 0)]
+        dynamic_window_ms: u64,
+        /// Horizon in seconds for sweeping moving obstacles forward
+        #[arg(long, default_value_t = 0.75)]
+        predict_horizon: f64,
+        /// Target a specific Roblox PID (default: the only one found)
+        #[arg(long)]
+        pid: Option<u32>,
+        /// Offset-file directory override
+        #[arg(long)]
+        offsets: Option<PathBuf>,
+        /// Machine-readable JSON output
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -503,7 +555,159 @@ fn run(cli: Cli) -> Result<()> {
             focus,
             bg,
         } => cmd_session(pid, offsets, focus, bg),
+        Command::Nav { command } => match command {
+            NavCommand::Plan {
+                coords,
+                target,
+                start,
+                mode,
+                cell_size,
+                radius,
+                no_terrain,
+                debug_png,
+                dynamic_window_ms,
+                predict_horizon,
+                pid,
+                offsets,
+                json,
+            } => cmd_nav_plan(
+                coords,
+                target,
+                start,
+                mode,
+                cell_size,
+                radius,
+                no_terrain,
+                debug_png,
+                dynamic_window_ms,
+                predict_horizon,
+                pid,
+                offsets,
+                json,
+            ),
+        },
     }
+}
+
+fn parse_vec3_csv(s: &str) -> Result<Vec3> {
+    let parts: Vec<&str> = s.split(',').map(str::trim).collect();
+    if parts.len() != 3 {
+        return Err(Error::BadArguments {
+            message: format!("expected 'x,y,z' for --start, got '{s}'"),
+        });
+    }
+    let parse = |raw: &str| {
+        raw.parse::<f64>().map_err(|_| Error::BadArguments {
+            message: format!("invalid float '{raw}' in --start"),
+        })
+    };
+    Ok(Vec3 {
+        x: parse(parts[0])?,
+        y: parse(parts[1])?,
+        z: parse(parts[2])?,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cmd_nav_plan(
+    coords: Vec<f64>,
+    target: Option<String>,
+    start: Option<String>,
+    mode: String,
+    cell_size: f64,
+    radius: f64,
+    no_terrain: bool,
+    debug_png: Option<PathBuf>,
+    dynamic_window_ms: u64,
+    predict_horizon: f64,
+    pid: Option<u32>,
+    offsets_dir: Option<PathBuf>,
+    json: bool,
+) -> Result<()> {
+    let goal = match (target.as_deref(), coords.len()) {
+        (Some(_), 0) => None,
+        (None, 3) => Some(Vec3 {
+            x: coords[0],
+            y: coords[1],
+            z: coords[2],
+        }),
+        _ => {
+            return Err(Error::BadArguments {
+                message: "pass either --target <DataModelPath> or exactly three coordinates X Y Z"
+                    .into(),
+            });
+        }
+    };
+    let start_vec = match start {
+        Some(ref s) => Some(parse_vec3_csv(s)?),
+        None => None,
+    };
+    let parsed_mode = NavMode::parse_str(&mode)?;
+
+    let attachment = Attachment::attach(pid)?;
+    let memory = Memory::new(attachment.handle());
+    let offset_file = offsets_loader::load(offsets_dir.as_deref(), &attachment.client_version)?;
+    let offsets = Offsets::from_file(&offset_file);
+    let data_model = datamodel::find_data_model(&memory, &offsets, attachment.module_base)?;
+
+    let req = LivePlanRequest {
+        start: start_vec,
+        goal,
+        target,
+        player_name: None,
+        radius,
+        exclude: None,
+        collider_group: None,
+        include_terrain: !no_terrain,
+        include_hulls: true,
+        dynamic_window_ms,
+        options: PlanOptions {
+            mode: parsed_mode,
+            cell_size,
+            predict_horizon_s: predict_horizon,
+            debug_png,
+            ..Default::default()
+        },
+    };
+    let res = nav::plan_live(&memory, &offsets, data_model, &req)?;
+
+    if json {
+        print_json(&res)?;
+    } else {
+        println!(
+            "mode={} found={} waypoints={} duration={:.2}ms parts={} voxels={} moving={}",
+            res.mode,
+            res.found,
+            res.waypoints.len(),
+            res.duration_ms,
+            res.parts_count,
+            res.voxels_count,
+            res.moving_parts_count
+        );
+        for (i, wp) in res.waypoints.iter().enumerate() {
+            let mut flags = Vec::new();
+            if wp.jump {
+                flags.push("jump".to_string());
+            }
+            if wp.climb {
+                flags.push("climb".to_string());
+            }
+            if wp.swim {
+                flags.push("swim".to_string());
+            }
+            if let Some(ref plat) = wp.platform {
+                let short = plat.rsplit('.').next().unwrap_or(plat);
+                flags.push(format!("platform={short}"));
+            }
+            let suffix = if flags.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", flags.join(","))
+            };
+            println!("  [{i:>2}] ({:.2}, {:.2}, {:.2}){suffix}", wp.x, wp.y, wp.z);
+        }
+    }
+    Ok(())
 }
 
 // ---- rbx attach ----

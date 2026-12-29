@@ -185,7 +185,7 @@ low-latency `rbx session` bridge; no Rust changes or custom JSON DSL needed.
 
 ---
 
-## M5 — Navigation & world geometry 🟨
+## M5 — Navigation & world geometry ✅
 
 **Goal:** fast external world snapshots and 3-tier navigation (reactive
 steering, 2.5D heightfield A*, and 3D multi-level surface graphs) strictly
@@ -213,22 +213,31 @@ read-only via OS-level input.
       wedge).
 
 **Next steps:**
-- [ ] **Smooth `Terrain` decoding:** once the test place with sculpted
-      `Terrain` is published, probe `Workspace.Terrain`'s `SmoothCluster` /
-      voxel chunk layout in memory, decode solid vs water occupancy, and
-      integrate into `world.rs` + `GridMap25D` / `SurfaceGraph3D`.
-- [ ] **`MeshPart` & `UnionOperation` (CSG) precision:** decode
-      `CollisionFidelity` (`Box` / `Hull` / `PreciseConvexDecomposition`) and
-      `MeshId` / `Primitive` physics collision hulls (or cached mesh geometry)
-      so concave meshes (arches, tunnels, hollow interiors) are navigable
-      without OBB false-blocking.
-- [ ] **`CollisionGroup` filtering:** decode
-      `BasePart.CollisionGroupReplicate` / `PhysicsService` collision matrix
-      so player-passable barriers (e.g. team doors, VIP walls) match real
-      character collision.
-- [ ] **Climbing, swimming & dynamic obstacles:** treat `TrussPart` ladders
-      and `Terrain` water voxels as climb/swim edges, and handle moving
-      platforms / live obstacle refresh during long walks.
+- [x] **Smooth `Terrain` decoding:** `Workspace.Terrain`'s `SmoothGrid` MIP-0
+      voxel chunks decoded (solid occupancy, water occupancy, material) and
+      integrated into `world.rs` + `GridMap25D` / `SurfaceGraph3D`.
+- [x] **`MeshPart` & `UnionOperation` (CSG) precision:** `CollisionFidelity`
+      (`Default` / `Hull` / `Box` / `PreciseConvexDecomposition`),
+      `MeshPart.MeshId` / `TextureID`, and `Primitive.Geometry` convex hull
+      decomposition decoded and expanded via `OBB.from_part_hulls`.
+- [x] **`CollisionGroup` filtering:** `BasePart.CollisionGroupId`,
+      `BasePart.CollisionGroup`, and `World.CollisionGroupTable` 32×32 matrix
+      decoded and factored into `workspace_parts` and navigation pathing.
+- [x] **`TeamColor` & `BillboardGui.Size`:** `Team.TeamColor` /
+      `Player.TeamColor` (`BrickColor`) and `BillboardGui.Size` (`UDim2`)
+      decoded and verified live on `version-dad5a61e875c45b3`.
+- [x] **Hybrid Rust planner + Python steering split:** pure safe-Rust
+      `nav.rs` (`GridMap25D`, `SurfaceGraph3D`, `TrussPart` climb edges,
+      water swim costs, debug PNG via `image`) exposed via `plan_path`
+      session command and `rbx nav plan` CLI; `python/nav.py` delegates
+      planning to Rust by default (`use_rust_planner=True`) as the
+      customizable steering/bot template layer.
+- [x] **Dynamic obstacles & moving platforms:** `MotionTracker` diffs
+      part positions across snapshots (works for both physics-driven and
+      CFrame-tweened anchored parts), sweeps moving obstacles forward over
+      `predict_horizon_s`, tags moving-platform waypoints (`platform`), waits
+      for out-of-range platforms in `Steerer`, and refreshes routes live in
+      `Navigator.walk_to` (`replan_interval_s`).
 
 ---
 

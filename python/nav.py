@@ -33,14 +33,105 @@ class Waypoint:
     y: float
     z: float
     jump: bool = False
+    climb: bool = False
+    swim: bool = False
+    platform: str | None = None
 
 
-def is_solid(part: dict[str, Any]) -> bool:
+def groups_collide(
+    collision_groups: dict[str, Any] | None,
+    group_a: int,
+    group_b: int,
+) -> bool:
+    """Return whether `group_a` collides with `group_b` using a `collision_groups()` table."""
+    if not collision_groups:
+        return True
+    groups = collision_groups.get("groups")
+    if not isinstance(groups, list):
+        return True
+    for entry in groups:
+        if entry.get("id") == group_a:
+            mask = int(entry.get("mask", 0xFFFFFFFF))
+            return bool(mask & (1 << (group_b & 31)))
+    return True
+
+
+def is_solid(
+    part: dict[str, Any],
+    *,
+    collider_group: int | None = None,
+    collision_groups: dict[str, Any] | None = None,
+) -> bool:
     """Return whether a `workspace_parts` dict should be treated as solid."""
     cc = part.get("canCollide")
-    if isinstance(cc, bool):
-        return cc
-    return float(part.get("transparency", 0.0)) < 0.99
+    solid = cc if isinstance(cc, bool) else (float(part.get("transparency", 0.0)) < 0.99)
+    if not solid:
+        return False
+    if collider_group is not None and collision_groups is not None:
+        part_cg = int(part.get("collisionGroupId", 0))
+        if not groups_collide(collision_groups, collider_group, part_cg):
+            return False
+    return True
+
+
+def terrain_voxels_to_obbs(
+    voxels: list[dict[str, Any]] | None,
+    solid_threshold: float = 0.25,
+) -> tuple[list[OBB], list[dict[str, Any]]]:
+    """Convert `terrain_voxels()` dicts into `(solid_obbs, water_voxels)`.
+
+    Solid voxels become axis-aligned `OBB`s spanning `[x-2, x+2] × [y-2, y-2+4*occ] × [z-2, z+2]`.
+    Water voxels (with low solid occupancy) are returned separately so they are
+    treated as swimmable rather than solid walls.
+    """
+    solid_obbs: list[OBB] = []
+    water_voxels: list[dict[str, Any]] = []
+    if not voxels:
+        return solid_obbs, water_voxels
+    ident = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
+    for v in voxels:
+        occ = float(v.get("occupancy", 0.0))
+        w_occ = float(v.get("waterOccupancy", 0.0))
+        x = float(v["x"])
+        y = float(v["y"])
+        z = float(v["z"])
+        if occ >= solid_threshold:
+            occ_c = min(1.0, max(0.0, occ))
+            h = 4.0 * occ_c
+            cy = (y - 2.0) + 0.5 * h
+            mat = str(v.get("material", "Terrain"))
+            solid_obbs.append(
+                OBB(
+                    center=(x, cy, z),
+                    rotation=ident,
+                    size=(4.0, h, 4.0),
+                    class_name="Terrain",
+                    can_collide=True,
+                    transparency=0.0,
+                    path=f"Workspace.Terrain:{mat}({x:.0f},{y:.0f},{z:.0f})",
+                )
+            )
+        if w_occ >= solid_threshold and occ < 0.5:
+            water_voxels.append(v)
+    return solid_obbs, water_voxels
+
+
+def _expand_parts_to_obbs(
+    parts: list[dict[str, Any]] | list[OBB],
+    *,
+    terrain_voxels: list[dict[str, Any]] | None = None,
+    collider_group: int | None = None,
+    collision_groups: dict[str, Any] | None = None,
+) -> tuple[list[OBB], list[dict[str, Any]]]:
+    obbs: list[OBB] = []
+    for p in parts:
+        if isinstance(p, OBB):
+            obbs.append(p)
+        elif is_solid(p, collider_group=collider_group, collision_groups=collision_groups):
+            obbs.extend(OBB.from_part_hulls(p))
+    t_obbs, water_voxels = terrain_voxels_to_obbs(terrain_voxels)
+    obbs.extend(t_obbs)
+    return obbs, water_voxels
 
 
 class OBB:
@@ -113,6 +204,50 @@ class OBB:
             transparency=float(part.get("transparency", 0.0)),
             path=str(part.get("path", "")),
         )
+
+    @classmethod
+    def from_part_hulls(cls, part: dict[str, Any]) -> list["OBB"]:
+        """Expand a `workspace_parts` dict into its world-space convex hull `OBB`s.
+
+        Falls back to a single full-part `OBB` when `collisionHulls` is absent or empty.
+        """
+        hulls = part.get("collisionHulls")
+        if not hulls:
+            return [cls.from_part(part)]
+        pos = part["position"]
+        px, py, pz = float(pos["x"]), float(pos["y"]), float(pos["z"])
+        rot = tuple(float(v) for v in part.get("rotation", [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]))
+        m11, m12, m13, m21, m22, m23, m31, m32, m33 = rot
+        path = str(part.get("path", ""))
+        cc = part.get("canCollide")
+        tr = float(part.get("transparency", 0.0))
+        out: list[OBB] = []
+        for idx, hull in enumerate(hulls):
+            mn = hull["min"]
+            mx = hull["max"]
+            sx = max(0.0, float(mx["x"]) - float(mn["x"]))
+            sy = max(0.0, float(mx["y"]) - float(mn["y"]))
+            sz = max(0.0, float(mx["z"]) - float(mn["z"]))
+            if sx <= 0.0 or sy <= 0.0 or sz <= 0.0:
+                continue
+            lcx = 0.5 * (float(mn["x"]) + float(mx["x"]))
+            lcy = 0.5 * (float(mn["y"]) + float(mx["y"]))
+            lcz = 0.5 * (float(mn["z"]) + float(mx["z"]))
+            wcx = px + m11 * lcx + m12 * lcy + m13 * lcz
+            wcy = py + m21 * lcx + m22 * lcy + m23 * lcz
+            wcz = pz + m31 * lcx + m32 * lcy + m33 * lcz
+            out.append(
+                cls(
+                    center=(wcx, wcy, wcz),
+                    rotation=rot,
+                    size=(sx, sy, sz),
+                    class_name="Part",
+                    can_collide=cc,
+                    transparency=tr,
+                    path=f"{path}#hull{idx}",
+                )
+            )
+        return out if out else [cls.from_part(part)]
 
     def world_to_local(self, x: float, y: float, z: float) -> tuple[float, float, float]:
         dx = x - self.cx
@@ -400,11 +535,30 @@ class Steerer:
                     time.sleep(period)
                     continue
                 px, py, pz = float(pos["x"]), float(pos["y"]), float(pos["z"])
-                hdist = math.hypot(wp.x - px, wp.z - pz)
-                if hdist <= tolerance:
+                goal_wp = wp
+                if wp.platform:
+                    plat_pos = rbx.get(f"{wp.platform}.Position")
+                    if plat_pos:
+                        plat_x = float(plat_pos["x"])
+                        plat_y = float(plat_pos["y"]) + 0.5
+                        plat_z = float(plat_pos["z"])
+                        plat_dist = math.hypot(plat_x - px, plat_z - pz)
+                        goal_wp = Waypoint(plat_x, plat_y, plat_z, jump=wp.jump, platform=wp.platform)
+                        # If the moving platform temporarily swung too far to jump, wait in place.
+                        if plat_dist > 8.5:
+                            sync_keys(set())
+                            elapsed = time.monotonic() - t_loop
+                            if elapsed < period:
+                                time.sleep(period - elapsed)
+                            continue
+                hdist = math.hypot(goal_wp.x - px, goal_wp.z - pz)
+                if goal_wp.climb:
+                    if hdist <= tolerance and abs(py - goal_wp.y) <= 2.5:
+                        return True
+                elif hdist <= tolerance:
                     return True
 
-                if pending_jump:
+                if pending_jump and not goal_wp.climb:
                     pending_jump = False
                     rbx.key("Space", hold_ms=45, jitter_ms=10)
 
@@ -413,26 +567,27 @@ class Steerer:
                     m11, _, m13, _, _, _, m31, _, m33 = _rot_dict_to_list(cf["rotation"])
                     fx, fz = -m13, -m33
                     rx, rz = m11, m31
-                    tx_n = (wp.x - px) / max(hdist, 1e-6)
-                    tz_n = (wp.z - pz) / max(hdist, 1e-6)
+                    tx_n = (goal_wp.x - px) / max(hdist, 1e-6)
+                    tz_n = (goal_wp.z - pz) / max(hdist, 1e-6)
                     cross = fx * tz_n - fz * tx_n
                     dot = tx_n * rx + tz_n * rz
                     if abs(dot) > 0.35 or (fx * tx_n + fz * tz_n) < 0.0:
                         rbx.move(int(max(-40, min(40, cross * 35))), 0, relative=True)
 
-                desired = compute_move_keys((px, py, pz), wp, cf["rotation"])
+                desired = compute_move_keys((px, py, pz), goal_wp, cf["rotation"])
                 sync_keys(desired)
 
-                # Stuck detector: less than 0.8 studs horizontal progress in 0.45s.
-                if jump_on_stuck:
+                # Stuck detector: less than 0.8 studs progress (horizontal or vertical) in 0.45s.
+                if jump_on_stuck and not goal_wp.climb:
                     if last_check_pos is None:
                         last_check_pos = (px, py, pz)
                         last_check_t = t_loop
                     elif t_loop - last_check_t >= 0.45:
                         moved = math.hypot(px - last_check_pos[0], pz - last_check_pos[2])
+                        vmoved = abs(py - last_check_pos[1])
                         last_check_pos = (px, py, pz)
                         last_check_t = t_loop
-                        if moved < 0.8:
+                        if moved < 0.8 and vmoved < 0.8:
                             strafe_key = "D" if strafe_sign > 0 else "A"
                             strafe_sign = -strafe_sign
                             rbx.key("Space", hold_ms=50, jitter_ms=10)
@@ -492,6 +647,7 @@ class GridMap25D:
         jump_height: float = 7.2,
         head_height: float = 5.0,
         max_drop: float = 25.0,
+        water_cells: set[tuple[int, int]] | None = None,
     ) -> None:
         self.origin_x = origin_x
         self.origin_z = origin_z
@@ -505,6 +661,7 @@ class GridMap25D:
         self.jump_height = jump_height
         self.head_height = head_height
         self.max_drop = max_drop
+        self.water_cells: set[tuple[int, int]] = water_cells if water_cells is not None else set()
 
     @classmethod
     def build(
@@ -519,13 +676,16 @@ class GridMap25D:
         head_height: float = 5.0,
         max_drop: float = 25.0,
         start_y: float | None = None,
+        terrain_voxels: list[dict[str, Any]] | None = None,
+        collider_group: int | None = None,
+        collision_groups: dict[str, Any] | None = None,
     ) -> "GridMap25D":
-        obbs: list[OBB] = []
-        for p in parts:
-            if isinstance(p, OBB):
-                obbs.append(p)
-            elif is_solid(p):
-                obbs.append(OBB.from_part(p))
+        obbs, water_voxels = _expand_parts_to_obbs(
+            parts,
+            terrain_voxels=terrain_voxels,
+            collider_group=collider_group,
+            collision_groups=collision_groups,
+        )
 
         min_x, min_z = float(bounds_min[0]), float(bounds_min[1])
         max_x, max_z = float(bounds_max[0]), float(bounds_max[1])
@@ -578,6 +738,26 @@ class GridMap25D:
                         break
                 heights[row + ix] = chosen
 
+        water_cells: set[tuple[int, int]] = set()
+        if water_voxels:
+            for wv in water_voxels:
+                wx = float(wv["x"])
+                wy = float(wv["y"])
+                wz = float(wv["z"])
+                w_occ = min(1.0, max(0.0, float(wv.get("waterOccupancy", 0.0))))
+                surf_y = (wy - 2.0) + 4.0 * w_occ
+                ix0 = max(0, int(math.floor((wx - 2.0 - min_x) / cell_size)))
+                ix1 = min(nx - 1, int(math.floor((wx + 2.0 - min_x) / cell_size)))
+                iz0 = max(0, int(math.floor((wz - 2.0 - min_z) / cell_size)))
+                iz1 = min(nz - 1, int(math.floor((wz + 2.0 - min_z) / cell_size)))
+                for iz in range(iz0, iz1 + 1):
+                    row = iz * nx
+                    for ix in range(ix0, ix1 + 1):
+                        cur_h = heights[row + ix]
+                        if cur_h is None or cur_h < surf_y - 0.5:
+                            heights[row + ix] = surf_y
+                            water_cells.add((ix, iz))
+
         return cls(
             origin_x=min_x,
             origin_z=min_z,
@@ -591,6 +771,7 @@ class GridMap25D:
             jump_height=jump_height,
             head_height=head_height,
             max_drop=max_drop,
+            water_cells=water_cells,
         )
 
     def world_to_cell(self, x: float, z: float) -> tuple[int, int]:
@@ -777,6 +958,8 @@ class GridMap25D:
                     continue
                 is_jump = dy > self.step_height
                 step_cost = mult * self.cell_size
+                if (nx_i, nz_i) in self.water_cells:
+                    step_cost *= 1.8
                 if is_jump:
                     step_cost += 6.0 + dy * 1.2
                 elif dy < -self.step_height:
@@ -838,12 +1021,21 @@ class GridMap25D:
         grid_rgb: list[tuple[int, int, int]] = [(30, 32, 38)] * (self.nx * self.nz)
         for idx, h in enumerate(self.heights):
             if h is not None:
+                ix = idx % self.nx
+                iz = idx // self.nx
                 t = (h - h_min) / h_span
-                grid_rgb[idx] = (
-                    int(45 + 90 * t),
-                    int(95 + 115 * t),
-                    int(115 + 120 * t),
-                )
+                if (ix, iz) in self.water_cells:
+                    grid_rgb[idx] = (
+                        int(35 + 40 * t),
+                        int(110 + 70 * t),
+                        int(195 + 55 * t),
+                    )
+                else:
+                    grid_rgb[idx] = (
+                        int(45 + 90 * t),
+                        int(95 + 115 * t),
+                        int(115 + 120 * t),
+                    )
 
         if path_waypoints:
             for i in range(len(path_waypoints) - 1):
@@ -924,13 +1116,16 @@ class SurfaceGraph3D:
         head_height: float = 5.0,
         bounds_center: tuple[float, float, float] | None = None,
         bounds_radius: float | None = None,
+        terrain_voxels: list[dict[str, Any]] | None = None,
+        collider_group: int | None = None,
+        collision_groups: dict[str, Any] | None = None,
     ) -> "SurfaceGraph3D":
-        obbs: list[OBB] = []
-        for p in parts:
-            if isinstance(p, OBB):
-                obbs.append(p)
-            elif is_solid(p):
-                obbs.append(OBB.from_part(p))
+        obbs, _water_voxels = _expand_parts_to_obbs(
+            parts,
+            terrain_voxels=terrain_voxels,
+            collider_group=collider_group,
+            collision_groups=collision_groups,
+        )
 
         # Spatial hash of OBBs for fast capsule clearance checks.
         obb_bin = max(4.0, cell_size * 4.0)
@@ -1239,6 +1434,9 @@ class Navigator:
         mode: str = "auto",
         cell_size: float = 2.0,
         debug_png: str | Path | None = None,
+        terrain_voxels: list[dict[str, Any]] | None = None,
+        collider_group: int | None = None,
+        collision_groups: dict[str, Any] | None = None,
     ) -> list[Waypoint] | None:
         """Plan a path using `direct`, `grid25d`, `surface3d`, or `auto`."""
         if mode == "direct":
@@ -1254,6 +1452,9 @@ class Navigator:
                 cell_size=max(cell_size, 3.0),
                 bounds_center=((start[0] + goal[0]) * 0.5, (start[1] + goal[1]) * 0.5, (start[2] + goal[2]) * 0.5),
                 bounds_radius=max(60.0, math.hypot(goal[0] - start[0], goal[2] - start[2]) * 0.5 + 30.0),
+                terrain_voxels=terrain_voxels,
+                collider_group=collider_group,
+                collision_groups=collision_groups,
             )
             return graph.find_path(start, goal)
 
@@ -1263,6 +1464,9 @@ class Navigator:
             bounds_max=bmax,
             cell_size=cell_size,
             start_y=start[1],
+            terrain_voxels=terrain_voxels,
+            collider_group=collider_group,
+            collision_groups=collision_groups,
         )
         if mode == "grid25d":
             path = grid.find_path(start, goal)
@@ -1277,6 +1481,9 @@ class Navigator:
                 cell_size=max(cell_size, 3.0),
                 bounds_center=((start[0] + goal[0]) * 0.5, (start[1] + goal[1]) * 0.5, (start[2] + goal[2]) * 0.5),
                 bounds_radius=max(40.0, math.hypot(goal[0] - start[0], goal[2] - start[2]) * 0.5 + 24.0),
+                terrain_voxels=terrain_voxels,
+                collider_group=collider_group,
+                collision_groups=collision_groups,
             )
             if graph.has_overlapping_levels(start, radius=40.0) or graph.has_overlapping_levels(goal, radius=40.0):
                 path = graph.find_path(start, goal)
@@ -1291,6 +1498,48 @@ class Navigator:
 
         raise ValueError(f"unknown navigation mode: {mode!r}")
 
+    def plan_remote(
+        self,
+        goal: tuple[float, float, float] | Waypoint,
+        *,
+        mode: str = "auto",
+        radius: float = 160.0,
+        cell_size: float = 2.0,
+        debug_png: str | Path | None = None,
+        include_terrain: bool = True,
+        start: tuple[float, float, float] | None = None,
+        dynamic_window_ms: int = 0,
+        predict_horizon_s: float | None = None,
+    ) -> list[Waypoint] | None:
+        """Delegate planning to the Rust `plan_path` session command."""
+        goal_t = _pos_to_tuple(goal)
+        res = self.rbx.plan_path(
+            goal=goal_t,
+            start=start,
+            mode=mode,
+            cell_size=cell_size,
+            radius=radius,
+            include_terrain=include_terrain,
+            debug_png=str(debug_png) if debug_png else None,
+            player_name=self.player_name,
+            dynamic_window_ms=dynamic_window_ms,
+            predict_horizon_s=predict_horizon_s,
+        )
+        if not res.get("found"):
+            return None
+        return [
+            Waypoint(
+                x=float(w["x"]),
+                y=float(w["y"]),
+                z=float(w["z"]),
+                jump=bool(w.get("jump", False)),
+                climb=bool(w.get("climb", False)),
+                swim=bool(w.get("swim", False)),
+                platform=w.get("platform"),
+            )
+            for w in res.get("waypoints", [])
+        ]
+
     def walk_to(
         self,
         target: tuple[float, float, float] | Waypoint,
@@ -1300,48 +1549,109 @@ class Navigator:
         replans: int = 3,
         debug_png: str | Path | None = None,
         cell_size: float = 2.0,
+        include_terrain: bool = True,
+        use_rust_planner: bool = True,
+        replan_interval_s: float = 0.6,
+        timeout_s: float = 30.0,
+        predict_horizon_s: float = 0.75,
     ) -> bool:
-        """Snapshot nearby parts, plan a route, and steer to `target`."""
+        """Plan a route (via Rust `plan_path` by default) and steer to `target`.
+
+        With `use_rust_planner=True` and `replan_interval_s > 0`, steers in short
+        slices and refreshes the route from Rust's live `MotionTracker` so moving
+        obstacles are dodged in real time.
+        """
         player_name = self._ensure_player_name()
         goal = _pos_to_tuple(target)
         exclude = [f"Workspace.{player_name}"]
+        use_remote = use_rust_planner and hasattr(self.rbx, "plan_path")
 
-        for attempt in range(max(1, replans)):
+        player_cg = 0
+        if not use_remote:
+            try:
+                cg_val = self.rbx.get(f"Workspace.{player_name}.HumanoidRootPart.CollisionGroupId")
+                player_cg = int(cg_val) if cg_val is not None else 0
+            except Exception:
+                player_cg = 0
+
+        deadline = time.monotonic() + max(1.0, timeout_s)
+        failures = 0
+        attempt = 0
+        while time.monotonic() < deadline and failures < max(1, replans):
             start = self._read_hrp_pos(player_name)
             if math.hypot(goal[0] - start[0], goal[2] - start[2]) <= tolerance:
                 return True
 
-            parts = self.rbx.workspace_parts(
-                center=start,
-                radius=radius,
-                exclude=exclude,
-                only_collidable=True,
-            )
-            path = self.plan(
-                start,
-                goal,
-                parts,
-                mode=mode,
-                cell_size=cell_size,
-                debug_png=debug_png if attempt == 0 else None,
-            )
+            if use_remote:
+                path = self.plan_remote(
+                    goal,
+                    mode=mode,
+                    radius=radius,
+                    cell_size=cell_size,
+                    debug_png=debug_png if attempt == 0 else None,
+                    include_terrain=include_terrain,
+                    start=start,
+                    dynamic_window_ms=100 if attempt == 0 else 0,
+                    predict_horizon_s=predict_horizon_s,
+                )
+            else:
+                parts = self.rbx.workspace_parts(
+                    center=start,
+                    radius=radius,
+                    exclude=exclude,
+                    only_collidable=True,
+                    collider_group=player_cg,
+                )
+                terrain_voxels = None
+                if include_terrain:
+                    try:
+                        terrain_voxels = self.rbx.terrain_voxels(center=start, radius=radius)
+                    except Exception:
+                        terrain_voxels = None
+                path = self.plan(
+                    start,
+                    goal,
+                    parts,
+                    mode=mode,
+                    cell_size=cell_size,
+                    debug_png=debug_png if attempt == 0 else None,
+                    terrain_voxels=terrain_voxels,
+                )
+            attempt += 1
             if not path:
-                return False
+                failures += 1
+                continue
 
+            slice_deadline = (
+                time.monotonic() + replan_interval_s
+                if (use_remote and replan_interval_s > 0.0)
+                else deadline
+            )
             ok_all = True
+            needs_refresh = False
             for idx, wp in enumerate(path):
                 is_last = idx == len(path) - 1
                 wp_tol = tolerance if is_last else max(tolerance, cell_size * 1.25)
+                remaining = min(deadline, slice_deadline) - time.monotonic()
+                if remaining <= 0.05 and use_remote and replan_interval_s > 0.0:
+                    needs_refresh = True
+                    ok_all = False
+                    break
+                wp_timeout = max(0.25, remaining) if (use_remote and replan_interval_s > 0.0) else 10.0
                 reached = Steerer.walk_to_direct(
                     self.rbx,
                     player_name,
                     wp,
                     tolerance=wp_tol,
-                    timeout_s=10.0,
+                    timeout_s=wp_timeout,
                 )
                 if not reached:
+                    if use_remote and replan_interval_s > 0.0 and time.monotonic() < deadline:
+                        needs_refresh = True
                     ok_all = False
                     break
             if ok_all:
                 return True
+            if not needs_refresh:
+                failures += 1
         return False

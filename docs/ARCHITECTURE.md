@@ -158,9 +158,13 @@ boundary. Everything above it is safe Rust over `Result`/`Option`.
   | Class | Properties |
   |---|---|
   | `Instance` (base) | `Name`, `ClassName`, `Parent`, `Archivable`, `RobloxLocked` |
-  | `BasePart` | `CFrame`, `Size`, `Color`, `Transparency`, `Anchored`, `CanCollide`, `Material`, `Position`, `Rotation` |
+  | `BasePart` | `CFrame`, `Size`, `Color`, `Transparency`, `Anchored`, `CanCollide`, `Material`, `Position`, `Rotation`, `CollisionGroupId`, `CollisionGroup` |
+  | `TriangleMeshPart` | `CollisionFidelity` (`MeshPart`, `UnionOperation`, `PartOperation`, …) |
+  | `MeshPart` | `MeshId`, `TextureID`, `VertexCount`, `DoubleSided` |
+  | `Team` | `TeamColor` (`BrickColor`) |
+  | `BillboardGui` | `Size` (`UDim2`) |
   | `Humanoid` | `Health`, `MaxHealth`, `WalkSpeed`, `JumpPower`, `Team` |
-  | `Player` | `Name`, `UserId`, `Character`, `Team`, `Neutral` |
+  | `Player` | `Name`, `UserId`, `Character`, `Team`, `TeamColor`, `Neutral` |
   | `Camera` | `CFrame`, `FieldOfView`, `CameraType` |
   | `Workspace` | `CurrentCamera`, `FallenPartsDestroyHeight`, distributed-time helpers |
   | `Lighting` | `Ambient`, `Brightness`, `OutdoorAmbient`, `ClockTime`, `EnvironmentalThresholdIllumination` |
@@ -185,7 +189,7 @@ boundary. Everything above it is safe Rust over `Result`/`Option`.
   - Currently unsupported by design on this client (no offset or no spec):
     `Archivable`, `RobloxLocked`, `Humanoid.Team`,
     `Lighting.ClockTime`, `Lighting.EnvironmentalThresholdIllumination`,
-    and `Team` properties (`TeamColor`, `Score`, `ChildOrder`).
+    `Team.Score`, and `Team.ChildOrder`.
 - **Output formats**: human table (default) and `--json` (machine). JSON tree
   schema is defined in §5.
 
@@ -326,18 +330,45 @@ boundary. Everything above it is safe Rust over `Result`/`Option`.
   mid-session), `serve_io` calls `reattach()` once and retries the command.
 - `python/rbxkit.py` is a zero-dependency wrapper exposing `RbxClient`
   (`ping`, `reattach`, `tree`, `get`, `exists`, `project`, `workspace_parts`,
-  `shot`, `find_color`, `find_template`, `key`, `key_down`, `key_up`,
-  `release_all_keys`, `click`, `click_target`, `move`, `wheel`, `wait`).
+  `collision_groups`, `terrain_voxels`, `plan_path`, `shot`, `find_color`,
+  `find_template`, `key`, `key_down`, `key_up`, `release_all_keys`, `click`,
+  `click_target`, `move`, `wheel`, `wait`).
 
-### 3.11 `world` + 3-tier navigation (`python/nav.py`)
-- **`world.rs`** (safe Rust, zero `unsafe`) exposes batch `BasePart` snapshots
-  via the `workspace_parts` session command:
+### 3.11 `world`, Rust planner (`nav.rs`) & steering template (`python/nav.py`)
+- **`nav.rs`** (safe Rust, zero `unsafe`) is the canonical path planner,
+  exposed via `rbx nav plan` (CLI) and the `plan_path` session command
+  (`RbxClient.plan_path`):
+  - Snapshots `workspace_parts`, `collision_groups`, and `terrain_voxels`
+    directly inside Rust with zero JSON serialization of raw geometry.
+  - Expands non-`Box` convex hulls (`Obb::from_part_hulls`), filters by
+    `CollisionGroup` masks, rasterizes solid/water `Terrain` voxels, models
+    `TrussPart` ladder climbing (`climb: true` edges), tracks part velocities
+    via `MotionTracker` (works for both physics-driven and CFrame-tweened
+    anchored parts), sweeps moving obstacles forward (`predict_horizon_s`),
+    tags moving-platform waypoints (`platform`), and runs Tier 2
+    `GridMap25D` (with `1.8×` swim cost, debug PNG via `image`) or Tier 3
+    `SurfaceGraph3D`.
+  - `Auto` mode selects `SurfaceGraph3D` when stacked walkable levels,
+    `TrussPart` climb nodes, or moving-platform nodes exist near start/goal,
+    else `GridMap25D`.
+- **`world.rs`** (safe Rust, zero `unsafe`) exposes batch world geometry
+  via `workspace_parts`, `collision_groups`, and `terrain_voxels` session
+  commands:
   - Iterative DFS with cycle guard and subtree prefix pruning
     (`exclude` strips the local character rig and other unwanted subtrees).
   - Reads each `BasePart`'s `Primitive` pointer once and extracts `CFrame`
     (48 bytes: 9×f32 row-major rotation + 3×f32 position), `Size`,
-    `Transparency`, `Anchored`, and `CanCollide` (`prim+0x1BE` bit 1, `0x02`)
-    using loaded `Offsets` (nothing hardcoded).
+    `Transparency`, `Anchored`, `CanCollide` (`prim+0x1BE` bit 1, `0x02`),
+    and `CollisionGroupId` (`prim+0x1BD`) using loaded `Offsets` (nothing
+    hardcoded).
+  - `read_collision_groups` reads the 32×32 collision matrix from
+    `Workspace.World.CollisionGroupTable`; `workspace_parts` resolves group
+    names and filters non-colliding groups when `collider_group` is set.
+  - For non-`Box` `TriangleMeshPart` instances (`MeshPart`, `UnionOperation`),
+    `read_collision_hulls` extracts local convex hull AABBs from
+    `Primitive.Geometry` (shrunk by the collision margin).
+  - `collect_terrain_voxels` walks `Workspace.Terrain`'s `SmoothGrid` MIP-0
+    chunk list and decodes solid occupancy, water occupancy, and material.
   - Radius filtering expands the sphere by each part's bounding-sphere radius
     (`0.5 * |size|`) so large floors like `Baseplate` remain included.
   - `only_collidable` drops parts with `CanCollide == Some(false)` early.
@@ -347,9 +378,10 @@ boundary. Everything above it is safe Rust over `Result`/`Option`.
   `close()`.
 - **`python/nav.py`** (stdlib only, zero external dependencies):
   - **`OBB` geometry**: oriented bounding box with `WedgePart` slope elevation
-    (`top_y_at`), capsule clearance checks (`blocks_capsule`), and
-    `is_solid()` (`canCollide` when present, falling back to
-    `transparency < 0.99`).
+    (`top_y_at`), convex hull expansion (`from_part_hulls`), terrain voxel
+    conversion (`terrain_voxels_to_obbs`), capsule clearance checks
+    (`blocks_capsule`), and `is_solid()` (respecting `canCollide` and
+    `CollisionGroup` masks).
   - **Tier 1 (`Steerer`)**: `compute_move_keys` projects the horizontal goal
     vector onto camera `CFrame` basis columns (`Forward = (-m13, -m33)`,
     `Right = (m11, m31)`); `walk_to_direct` diffs WASD holds, triggers jumps,
@@ -357,29 +389,23 @@ boundary. Everything above it is safe Rust over `Result`/`Option`.
     `finally:`.
   - **Tier 2 (`GridMap25D`)**: 2.5D heightfield grid with 8-directional A*,
     diagonal corner-cutting guard, 2-cell jump-up edges across ledge buffer
-    cells, LOS string-pulling that preserves `jump=True` waypoints, and a
-    pure-stdlib debug PNG exporter.
+    cells, swimmable water cell tagging (`1.8×` cost), LOS string-pulling that
+    preserves `jump=True` waypoints, and a pure-stdlib debug PNG exporter.
   - **Tier 3 (`SurfaceGraph3D`)**: 3D multi-level walkable top-face sampling
     graph (clips large floors like 512×512 `Baseplate` to local `bounds_radius`
     before computing sample spacing) handling stacked floors, bridges over
     rooms, stairs, and horizontal jump gaps.
   - **`Navigator` facade**: auto-resolves the local player (with `Players`
-    tree fallback when `Players.LocalPlayer` offset is absent), selects
-    `surface3d` when stacked levels overlap near start/goal (otherwise
-    `grid25d` / `direct`), and replans on stall.
+    tree fallback when `Players.LocalPlayer` offset is absent), delegates
+    planning to Rust `plan_path` by default (`use_rust_planner=True`,
+    keeping the pure-Python planners available offline), refreshes routes
+    every `replan_interval_s` (`0.6s`) against Rust's live `MotionTracker`,
+    and waits for/tracks `platform`-tagged moving platforms in `Steerer`.
 - **Known geometry limitations**:
-  - **`Terrain` (smooth voxels):** `Workspace.Terrain` voxel storage
-    (`SmoothCluster` / chunk grid) is not yet decoded; navigation currently
-    sees `BasePart` geometry only (deferred pending a live published terrain
-    fixture in the harness place).
-  - **`MeshPart` & CSG (`UnionOperation`):** currently approximated by their
-    oriented bounding box (`CFrame` + `Size`, i.e., `Box` fidelity). Concave
-    meshes (tunnels, arches, doorways, hollow rooms) and `Hull` /
-    `PreciseConvexDecomposition` collision shapes can appear solid across
-    openings.
-  - **`CollisionGroup` & dynamic obstacles:** collision groups and moving
-    platforms are not yet factored into pathing (replanning handles coarse
-    changes).
+  - **Convex hull approximation:** `MeshPart` and `UnionOperation` hulls are
+    represented as local AABBs of each convex decomposition child (exact for
+    axis-aligned arches/rooms; diagonal/curved interiors may remain slightly
+    conservative).
 
 ---
 
@@ -462,10 +488,13 @@ Request (one JSON object per line on stdin):
 {"id":3,"cmd":"project","path":"Players.Me.PlayerGui.HUD.GameHUD.LeftControls.IndexBTN"}
 {"id":4,"cmd":"click","project":"Players.Me.PlayerGui.HUD.GameHUD.LeftControls.IndexBTN","jitter_ms":20}
 {"id":5,"cmd":"vision_find","color":"#14c8ff","tolerance":35,"min_px":500}
-{"id":6,"cmd":"workspace_parts","center":[0,3,0],"radius":160,"exclude":["Workspace.Me"],"only_collidable":true}
-{"id":7,"cmd":"key_down","key":"W","bg":false}
-{"id":8,"cmd":"key_up","key":"W","bg":false}
-{"id":9,"cmd":"quit"}
+{"id":6,"cmd":"workspace_parts","center":[0,3,0],"radius":160,"exclude":["Workspace.Me"],"only_collidable":true,"collider_group":0,"include_hulls":true}
+{"id":7,"cmd":"collision_groups"}
+{"id":8,"cmd":"terrain_voxels","center":[-50,8,-50],"radius":60,"min_occupancy":0.05,"max_voxels":20000}
+{"id":9,"cmd":"plan_path","target":"Workspace.Fixtures.WedgePartFixture","mode":"auto"}
+{"id":10,"cmd":"key_down","key":"W","bg":false}
+{"id":11,"cmd":"key_up","key":"W","bg":false}
+{"id":12,"cmd":"quit"}
 ```
 Response (one JSON object per line on stdout):
 ```json

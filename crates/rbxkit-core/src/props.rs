@@ -118,7 +118,7 @@ pub fn get<R: MemReader>(
             Err(err) => return Err(err),
         }
     };
-    read_property(mem, offsets, &path, addr, &property)
+    read_property_inner(mem, offsets, Some(data_model), &path, addr, &property)
 }
 
 /// Read `property` — possibly a dot-separated instance-reference chain such
@@ -127,6 +127,17 @@ pub fn get<R: MemReader>(
 pub(crate) fn read_property<R: MemReader>(
     mem: &R,
     offsets: &Offsets,
+    path: &str,
+    addr: u64,
+    property: &str,
+) -> Result<GetResult> {
+    read_property_inner(mem, offsets, None, path, addr, property)
+}
+
+fn read_property_inner<R: MemReader>(
+    mem: &R,
+    offsets: &Offsets,
+    data_model: Option<u64>,
     path: &str,
     addr: u64,
     property: &str,
@@ -146,7 +157,7 @@ pub(crate) fn read_property<R: MemReader>(
         // Children first: a path segment always wins over a same-named
         // property (matches resolve_path semantics).
         if let Some(child) = child_named(mem, offsets, addr, head)? {
-            return read_property(mem, offsets, &child_path, child, tail);
+            return read_property_inner(mem, offsets, data_model, &child_path, child, tail);
         }
         if head == "Parent" {
             let Some(parent_offset) = offsets.parent else {
@@ -156,7 +167,7 @@ pub(crate) fn read_property<R: MemReader>(
             if parent < MIN_VALID_PTR {
                 return Err(missing());
             }
-            return read_property(mem, offsets, &child_path, parent, tail);
+            return read_property_inner(mem, offsets, data_model, &child_path, parent, tail);
         }
         let class = datamodel::read_class(mem, offsets, addr)?;
         let Some((effective_class, prop_offset)) = resolve_property(offsets, &class, head) else {
@@ -178,7 +189,7 @@ pub(crate) fn read_property<R: MemReader>(
         if next < MIN_VALID_PTR {
             return Err(missing());
         }
-        return read_property(mem, offsets, &child_path, next, tail);
+        return read_property_inner(mem, offsets, data_model, &child_path, next, tail);
     }
 
     let class = datamodel::read_class(mem, offsets, addr)?;
@@ -217,8 +228,41 @@ pub(crate) fn read_property<R: MemReader>(
         _ => {}
     }
 
-    // Per-class offset lookup (with BasePart hierarchy resolution), then the
-    // type table. Either miss → unsupported (never guessed).
+    // BasePart.CollisionGroup resolves the numeric CollisionGroupId through
+    // World.CollisionGroupTable into a string name.
+    if property == "CollisionGroup" && is_base_part_class(&class) {
+        let Some((effective_class, id_offset)) =
+            resolve_property(offsets, &class, "CollisionGroupId")
+        else {
+            return Ok(GetResult::unsupported(&class, property));
+        };
+        let Some(id_addr) = resolve_address(mem, offsets, addr, effective_class, id_offset, 0)?
+        else {
+            return Ok(GetResult::supported(path, property, "string", Value::Null));
+        };
+        let id = u8_at(mem, id_addr)?;
+        let table =
+            data_model.and_then(|dm| crate::world::read_collision_groups(mem, offsets, dm).ok());
+        let name = table
+            .as_ref()
+            .and_then(|t| t.name_of(id).map(str::to_string))
+            .unwrap_or_else(|| {
+                if id == 0 {
+                    "Default".to_string()
+                } else {
+                    format!("Group#{id}")
+                }
+            });
+        return Ok(GetResult::supported(
+            path,
+            property,
+            "string",
+            Value::String(name),
+        ));
+    }
+
+    // Per-class offset lookup (with BasePart / TriangleMeshPart / Gui hierarchy
+    // resolution), then the type table. Either miss → unsupported (never guessed).
     let Some((effective_class, prop_offset)) = resolve_property(offsets, &class, property) else {
         return Ok(GetResult::unsupported(&class, property));
     };
@@ -259,6 +303,20 @@ const BASE_PART_SUBCLASSES: &[&str] = &[
     "VehicleSeat",
     "SpawnLocation",
 ];
+
+/// Concrete `TriangleMeshPart` subclasses (`CollisionFidelity`).
+const TRIANGLE_MESH_PART_SUBCLASSES: &[&str] = &[
+    "MeshPart",
+    "UnionOperation",
+    "PartOperation",
+    "NegateOperation",
+    "IntersectOperation",
+];
+
+/// Returns `true` if `class` is `TriangleMeshPart` or one of its subclasses.
+pub fn is_triangle_mesh_part_class(class: &str) -> bool {
+    class == "TriangleMeshPart" || TRIANGLE_MESH_PART_SUBCLASSES.contains(&class)
+}
 
 /// Returns `true` if `class` is `BasePart` or one of its known subclasses.
 pub fn is_base_part_class(class: &str) -> bool {
@@ -311,6 +369,11 @@ fn resolve_property<'a>(
     if let Some(prop) = offsets.property(class, property) {
         return Some((class, prop));
     }
+    if TRIANGLE_MESH_PART_SUBCLASSES.contains(&class) {
+        if let Some(prop) = offsets.property("TriangleMeshPart", property) {
+            return Some(("TriangleMeshPart", prop));
+        }
+    }
     if BASE_PART_SUBCLASSES.contains(&class) {
         if let Some(prop) = offsets.property("BasePart", property) {
             return Some(("BasePart", prop));
@@ -350,6 +413,8 @@ fn child_named<R: MemReader>(
 enum ValueSpec {
     Float32,
     Float64,
+    UInt8,
+    UInt32,
     Int64,
     UInt64,
     /// u8 flag (`!= 0` → true).
@@ -362,6 +427,10 @@ enum ValueSpec {
     Color3U8,
     /// 3×f32 color, used as-is (`Lighting.Ambient` & co, `Color3Value`).
     Color3F32,
+    /// u32 palette number (`Team.TeamColor`, `Player.TeamColor`).
+    BrickColor,
+    /// `UDim2`: `{ x: { scale, offset }, y: { scale, offset } }` (`BillboardGui.Size`).
+    UDim2,
     Vector2F32,
     Vector3F32,
     CFrame,
@@ -371,6 +440,8 @@ enum ValueSpec {
     FieldOfView,
     Material,
     CameraType,
+    /// `TriangleMeshPart.CollisionFidelity` (u8 enum).
+    CollisionFidelity,
     InstanceRef,
     StringSso,
 }
@@ -380,14 +451,17 @@ impl ValueSpec {
         match self {
             ValueSpec::Float32 | ValueSpec::FieldOfView => "float",
             ValueSpec::Float64 => "number",
-            ValueSpec::Int64 | ValueSpec::UInt64 => "int",
+            ValueSpec::UInt8 | ValueSpec::UInt32 | ValueSpec::Int64 | ValueSpec::UInt64 => "int",
             ValueSpec::BoolByte | ValueSpec::AnchoredBit | ValueSpec::CanCollideBit => "bool",
             ValueSpec::Color3U8 | ValueSpec::Color3F32 => "Color3",
+            ValueSpec::BrickColor => "BrickColor",
+            ValueSpec::UDim2 => "UDim2",
             ValueSpec::Vector2F32 => "Vector2",
             ValueSpec::Vector3F32 => "Vector3",
             ValueSpec::CFrame | ValueSpec::CFrameRotationOnly => "CFrame",
             ValueSpec::Material => "Material",
             ValueSpec::CameraType => "CameraType",
+            ValueSpec::CollisionFidelity => "CollisionFidelity",
             ValueSpec::InstanceRef => "Instance",
             ValueSpec::StringSso => "string",
         }
@@ -395,10 +469,22 @@ impl ValueSpec {
 }
 
 /// Type table: `(canonical_class, property)` → byte layout. Scoped by class
-/// so unrelated classes sharing a property name (e.g. `BillboardGui.Size`,
+/// so unrelated classes sharing a property name (e.g. `BlurEffect.Size`,
 /// `Beam.Transparency`, `Atmosphere.Color`) report `supported: false` instead
 /// of decoding garbage.
 fn value_spec(class: &str, property: &str) -> Option<ValueSpec> {
+    // Check TriangleMeshPart / MeshPart specific properties before collapsing
+    // subclasses to "BasePart".
+    match (class, property) {
+        ("MeshPart", "MeshId" | "TextureID") => return Some(ValueSpec::StringSso),
+        ("MeshPart", "VertexCount") => return Some(ValueSpec::UInt32),
+        ("MeshPart", "DoubleSided") => return Some(ValueSpec::BoolByte),
+        (cls, "CollisionFidelity") if is_triangle_mesh_part_class(cls) => {
+            return Some(ValueSpec::CollisionFidelity);
+        }
+        _ => {}
+    }
+
     let canonical = if BASE_PART_SUBCLASSES.contains(&class) {
         "BasePart"
     } else {
@@ -423,7 +509,12 @@ fn value_spec(class: &str, property: &str) -> Option<ValueSpec> {
         ("BasePart", "Transparency") => ValueSpec::Float32,
         ("BasePart", "Anchored") => ValueSpec::AnchoredBit,
         ("BasePart", "CanCollide") => ValueSpec::CanCollideBit,
+        ("BasePart", "CollisionGroupId") => ValueSpec::UInt8,
         ("BasePart", "Material") => ValueSpec::Material,
+        // Team / Player TeamColor
+        ("Team" | "Player", "TeamColor") => ValueSpec::BrickColor,
+        // BillboardGui
+        ("BillboardGui", "Size") => ValueSpec::UDim2,
         // Humanoid
         ("Humanoid", "Health" | "MaxHealth" | "WalkSpeed" | "JumpPower") => ValueSpec::Float32,
         // Player / Players
@@ -527,6 +618,249 @@ const CAMERA_TYPE_NAMES: &[(u64, &str)] = &[
     (7, "Orbital"),
 ];
 
+/// `CollisionFidelity` enum (u8 on `TriangleMeshPart`).
+pub(crate) const COLLISION_FIDELITY_NAMES: &[(u64, &str)] = &[
+    (0, "Default"),
+    (1, "Hull"),
+    (2, "Box"),
+    (3, "PreciseConvexDecomposition"),
+];
+
+/// Standard Roblox `BrickColor` palette `(number, name, [r, g, b])`.
+const BRICK_COLORS: &[(u32, &str, [u8; 3])] = &[
+    (1, "White", [242, 243, 243]),
+    (2, "Grey", [161, 165, 162]),
+    (3, "Light yellow", [249, 233, 153]),
+    (5, "Brick yellow", [215, 197, 154]),
+    (6, "Light green (Mint)", [194, 218, 184]),
+    (9, "Light reddish violet", [232, 186, 200]),
+    (11, "Pastel Blue", [128, 187, 219]),
+    (12, "Light orange brown", [203, 132, 66]),
+    (18, "Nougat", [204, 142, 105]),
+    (21, "Bright red", [196, 40, 28]),
+    (22, "Med. reddish violet", [196, 112, 160]),
+    (23, "Bright blue", [13, 105, 172]),
+    (24, "Bright yellow", [245, 205, 48]),
+    (25, "Earth orange", [98, 71, 50]),
+    (26, "Black", [27, 42, 53]),
+    (27, "Dark grey", [109, 110, 108]),
+    (28, "Dark green", [40, 127, 71]),
+    (29, "Medium green", [161, 196, 140]),
+    (36, "Lig. Yellowich orange", [243, 207, 155]),
+    (37, "Bright green", [75, 151, 75]),
+    (38, "Dark orange", [160, 95, 53]),
+    (39, "Light bluish violet", [193, 202, 222]),
+    (40, "Transparent", [236, 236, 236]),
+    (41, "Tr. Red", [205, 84, 75]),
+    (42, "Tr. Lg blue", [193, 223, 240]),
+    (43, "Tr. Blue", [123, 182, 232]),
+    (44, "Tr. Yellow", [247, 241, 141]),
+    (45, "Light blue", [180, 210, 228]),
+    (47, "Tr. Flu. Reddish orange", [217, 133, 108]),
+    (48, "Tr. Green", [132, 182, 141]),
+    (49, "Tr. Flu. Green", [248, 241, 132]),
+    (50, "Phosph. White", [236, 232, 222]),
+    (100, "Light red", [238, 196, 182]),
+    (101, "Medium red", [218, 134, 122]),
+    (102, "Medium blue", [110, 153, 202]),
+    (103, "Light grey", [199, 193, 183]),
+    (104, "Bright violet", [107, 50, 124]),
+    (105, "Br. yellowish orange", [226, 155, 64]),
+    (106, "Bright orange", [218, 133, 65]),
+    (107, "Bright bluish green", [0, 143, 156]),
+    (108, "Earth yellow", [104, 92, 67]),
+    (110, "Bright bluish violet", [67, 84, 147]),
+    (111, "Tr. Brown", [191, 183, 177]),
+    (112, "Medium bluish violet", [104, 116, 172]),
+    (113, "Tr. Medi. reddish violet", [229, 173, 200]),
+    (115, "Med. yellowish green", [199, 210, 60]),
+    (116, "Med. bluish green", [85, 165, 175]),
+    (118, "Light bluish green", [183, 215, 213]),
+    (119, "Br. yellowish green", [164, 189, 71]),
+    (120, "Lig. yellowish green", [217, 228, 167]),
+    (121, "Med. yellowish orange", [231, 172, 88]),
+    (123, "Br. reddish orange", [211, 111, 76]),
+    (124, "Bright reddish violet", [146, 57, 120]),
+    (125, "Light orange", [234, 184, 146]),
+    (126, "Tr. Bright bluish violet", [165, 165, 203]),
+    (127, "Gold", [220, 188, 129]),
+    (128, "Dark nougat", [174, 122, 89]),
+    (131, "Silver", [156, 163, 168]),
+    (133, "Neon orange", [213, 115, 61]),
+    (134, "Neon green", [216, 221, 86]),
+    (135, "Sand blue", [116, 134, 157]),
+    (136, "Sand violet", [135, 124, 144]),
+    (137, "Medium orange", [224, 152, 100]),
+    (138, "Sand yellow", [149, 138, 115]),
+    (140, "Earth blue", [32, 58, 86]),
+    (141, "Earth green", [39, 70, 45]),
+    (143, "Tr. Flu. Blue", [207, 226, 247]),
+    (145, "Sand blue metallic", [121, 136, 161]),
+    (146, "Sand violet metallic", [149, 142, 163]),
+    (147, "Sand yellow metallic", [147, 135, 103]),
+    (148, "Dark grey metallic", [87, 88, 87]),
+    (149, "Black metallic", [22, 29, 50]),
+    (150, "Light grey metallic", [171, 173, 172]),
+    (151, "Sand green", [120, 144, 130]),
+    (153, "Sand red", [149, 121, 119]),
+    (154, "Dark red", [123, 46, 47]),
+    (157, "Tr. Flu. Yellow", [255, 246, 123]),
+    (158, "Tr. Flu. Red", [225, 164, 194]),
+    (168, "Gun metallic", [117, 108, 98]),
+    (176, "Red flip/flop", [151, 105, 91]),
+    (178, "Yellow flip/flop", [180, 132, 85]),
+    (179, "Silver flip/flop", [137, 135, 136]),
+    (180, "Curry", [215, 169, 75]),
+    (190, "Fire Yellow", [249, 214, 46]),
+    (191, "Flame yellowish orange", [232, 171, 45]),
+    (192, "Reddish brown", [105, 64, 40]),
+    (193, "Flame reddish orange", [207, 96, 36]),
+    (194, "Medium stone grey", [163, 162, 165]),
+    (195, "Royal blue", [70, 103, 164]),
+    (196, "Dark Royal blue", [35, 71, 139]),
+    (198, "Bright reddish lilac", [142, 66, 133]),
+    (199, "Dark stone grey", [99, 95, 98]),
+    (200, "Lemon metalic", [130, 138, 93]),
+    (208, "Light stone grey", [229, 228, 223]),
+    (209, "Dark Curry", [176, 142, 68]),
+    (210, "Faded green", [112, 149, 120]),
+    (211, "Turquoise", [121, 181, 181]),
+    (212, "Light Royal blue", [159, 195, 233]),
+    (213, "Medium Royal blue", [108, 129, 183]),
+    (216, "Rust", [144, 76, 42]),
+    (217, "Brown", [124, 92, 70]),
+    (218, "Reddish lilac", [150, 112, 159]),
+    (219, "Lilac", [107, 98, 155]),
+    (220, "Light lilac", [167, 169, 206]),
+    (221, "Bright purple", [205, 98, 152]),
+    (222, "Light purple", [228, 173, 200]),
+    (223, "Light pink", [220, 144, 149]),
+    (224, "Light brick yellow", [240, 213, 160]),
+    (225, "Warm yellowish orange", [235, 184, 127]),
+    (226, "Cool yellow", [253, 234, 141]),
+    (232, "Dove blue", [125, 187, 221]),
+    (268, "Medium lilac", [52, 43, 117]),
+    (301, "Slime green", [80, 109, 84]),
+    (302, "Smoky grey", [91, 93, 105]),
+    (303, "Dark blue", [0, 16, 176]),
+    (304, "Parsley green", [44, 101, 29]),
+    (305, "Steel blue", [82, 124, 174]),
+    (306, "Storm blue", [51, 88, 130]),
+    (307, "Lapis", [16, 42, 220]),
+    (308, "Dark indigo", [61, 21, 133]),
+    (309, "Sea green", [52, 142, 64]),
+    (310, "Shamrock", [91, 154, 76]),
+    (311, "Fossil", [159, 161, 172]),
+    (312, "Mulberry", [89, 34, 89]),
+    (313, "Forest green", [31, 128, 29]),
+    (314, "Cadet blue", [159, 173, 192]),
+    (315, "Electric blue", [9, 137, 207]),
+    (316, "Eggplant", [123, 0, 123]),
+    (317, "Moss", [124, 156, 107]),
+    (318, "Artichoke", [138, 171, 133]),
+    (319, "Sage green", [185, 196, 177]),
+    (320, "Ghost grey", [202, 203, 209]),
+    (321, "Lilac", [167, 94, 155]),
+    (322, "Plum", [123, 47, 123]),
+    (323, "Olivine", [148, 190, 129]),
+    (324, "Laurel green", [168, 189, 153]),
+    (325, "Quill grey", [223, 223, 222]),
+    (327, "Crimson", [151, 0, 0]),
+    (328, "Mint", [177, 229, 166]),
+    (329, "Baby blue", [152, 194, 219]),
+    (330, "Carnation pink", [255, 152, 220]),
+    (331, "Persimmon", [255, 89, 89]),
+    (332, "Maroon", [117, 0, 0]),
+    (333, "Gold", [239, 184, 56]),
+    (334, "Daisy orange", [248, 217, 109]),
+    (335, "Pearl", [231, 231, 236]),
+    (336, "Fog", [199, 212, 228]),
+    (337, "Salmon", [255, 148, 148]),
+    (338, "Terra Cotta", [190, 104, 98]),
+    (339, "Cocoa", [86, 36, 36]),
+    (340, "Wheat", [241, 231, 199]),
+    (341, "Buttermilk", [254, 243, 187]),
+    (342, "Mauve", [224, 178, 208]),
+    (343, "Sunrise", [212, 144, 189]),
+    (344, "Tawny", [150, 85, 85]),
+    (345, "Rust", [143, 76, 42]),
+    (346, "Cashmere", [211, 190, 150]),
+    (347, "Khaki", [226, 220, 188]),
+    (348, "Lily white", [237, 234, 234]),
+    (349, "Seashell", [233, 218, 218]),
+    (350, "Burgundy", [136, 62, 62]),
+    (351, "Cork", [188, 155, 93]),
+    (352, "Burlap", [199, 172, 120]),
+    (353, "Beige", [202, 191, 163]),
+    (354, "Oyster", [187, 179, 178]),
+    (355, "Pine Cone", [108, 88, 75]),
+    (356, "Fawn brown", [160, 132, 79]),
+    (357, "Hurricane grey", [149, 137, 136]),
+    (358, "Cloudy grey", [171, 168, 158]),
+    (359, "Linen", [175, 148, 131]),
+    (360, "Copper", [150, 103, 102]),
+    (361, "Dirt brown", [86, 66, 54]),
+    (362, "Bronze", [126, 104, 63]),
+    (363, "Flint", [105, 102, 92]),
+    (364, "Dark taupe", [90, 76, 66]),
+    (365, "Burnt Sienna", [106, 57, 9]),
+    (1001, "Institutional white", [248, 248, 248]),
+    (1002, "Mid gray", [205, 205, 205]),
+    (1003, "Really black", [17, 17, 17]),
+    (1004, "Really red", [255, 0, 0]),
+    (1005, "Deep orange", [255, 176, 0]),
+    (1006, "Alder", [180, 128, 255]),
+    (1007, "Dusty Rose", [163, 75, 75]),
+    (1008, "Olive", [193, 190, 66]),
+    (1009, "New Yeller", [255, 255, 0]),
+    (1010, "Really blue", [0, 0, 255]),
+    (1011, "Navy blue", [0, 32, 96]),
+    (1012, "Deep blue", [33, 84, 185]),
+    (1013, "Cyan", [4, 175, 236]),
+    (1014, "CGA brown", [170, 85, 0]),
+    (1015, "Magenta", [170, 0, 170]),
+    (1016, "Pink", [255, 102, 204]),
+    (1017, "Deep orange", [255, 175, 0]),
+    (1018, "Teal", [18, 238, 212]),
+    (1019, "Toothpaste", [0, 255, 255]),
+    (1020, "Lime green", [0, 255, 0]),
+    (1021, "Camo", [58, 125, 21]),
+    (1022, "Grime", [127, 142, 100]),
+    (1023, "Lavender", [140, 91, 159]),
+    (1024, "Pastel light blue", [175, 221, 255]),
+    (1025, "Pastel orange", [255, 201, 201]),
+    (1026, "Pastel violet", [177, 167, 255]),
+    (1027, "Pastel blue-green", [159, 243, 233]),
+    (1028, "Pastel green", [204, 255, 204]),
+    (1029, "Pastel yellow", [255, 255, 204]),
+    (1030, "Pastel brown", [255, 204, 153]),
+    (1031, "Royal purple", [98, 37, 209]),
+    (1032, "Hot pink", [255, 0, 191]),
+];
+
+fn brick_color_json(num: u32) -> Value {
+    match BRICK_COLORS.iter().find(|(n, _, _)| *n == num) {
+        Some((_, name, [r, g, b])) => json!({
+            "number": num,
+            "name": name,
+            "color": color3_json(*r, *g, *b),
+        }),
+        None => json!({ "number": num }),
+    }
+}
+
+fn udim2_json<R: MemReader>(mem: &R, addr: u64) -> Result<Value> {
+    let buf = read_array::<16, _>(mem, addr)?;
+    let sx = f32_from_slice(&buf, 0);
+    let ox = i32::from_le_bytes(buf[4..8].try_into().expect("4-byte slice"));
+    let sy = f32_from_slice(&buf, 8);
+    let oy = i32::from_le_bytes(buf[12..16].try_into().expect("4-byte slice"));
+    Ok(json!({
+        "x": { "scale": f64::from(sx), "offset": ox },
+        "y": { "scale": f64::from(sy), "offset": oy },
+    }))
+}
+
 /// Read and decode the value at a resolved address.
 fn read_value<R: MemReader>(
     mem: &R,
@@ -537,6 +871,8 @@ fn read_value<R: MemReader>(
     Ok(match spec {
         ValueSpec::Float32 => Value::from(f32_at(mem, addr)? as f64),
         ValueSpec::Float64 => Value::from(f64_at(mem, addr)?),
+        ValueSpec::UInt8 => Value::from(u8_at(mem, addr)?),
+        ValueSpec::UInt32 => Value::from(u32_at(mem, addr)?),
         ValueSpec::Int64 => Value::from(i64_at(mem, addr)?),
         ValueSpec::UInt64 => Value::from(mem.read_u64(addr)?),
         ValueSpec::BoolByte => Value::Bool(u8_at(mem, addr)? != 0),
@@ -554,6 +890,8 @@ fn read_value<R: MemReader>(
                 f32_from_slice(&bytes, 8),
             )
         }
+        ValueSpec::BrickColor => brick_color_json(u32_at(mem, addr)?),
+        ValueSpec::UDim2 => udim2_json(mem, addr)?,
         ValueSpec::Vector2F32 => vector2_json(mem, addr)?,
         ValueSpec::Vector3F32 => vector3_json(mem, addr)?,
         ValueSpec::CFrame => cframe_json(mem, addr, false)?,
@@ -564,6 +902,9 @@ fn read_value<R: MemReader>(
         }
         ValueSpec::Material => enum_value(u16_at(mem, addr)? as u64, MATERIAL_NAMES),
         ValueSpec::CameraType => enum_value(u32_at(mem, addr)? as u64, CAMERA_TYPE_NAMES),
+        ValueSpec::CollisionFidelity => {
+            enum_value(u8_at(mem, addr)? as u64, COLLISION_FIDELITY_NAMES)
+        }
         ValueSpec::InstanceRef => {
             // The slot holds the referenced instance's pointer; a null slot
             // is a null reference (instance_ref_json handles it).
@@ -1414,12 +1755,52 @@ mod tests {
         assert!(value_spec("Workspace", "World").is_none());
         assert!(value_spec("BasePart", "Archivable").is_none());
         // Colliding property names on unrelated classes must NOT match.
-        assert!(value_spec("BillboardGui", "Size").is_none());
+        assert!(matches!(
+            value_spec("BillboardGui", "Size"),
+            Some(ValueSpec::UDim2)
+        ));
         assert!(value_spec("BlurEffect", "Size").is_none());
         assert!(value_spec("Beam", "Transparency").is_none());
         assert!(value_spec("Beam", "Color").is_none());
         assert!(value_spec("Atmosphere", "Color").is_none());
         assert!(value_spec("AccessoryDescription", "Rotation").is_none());
+        // M5 specs
+        assert!(matches!(
+            value_spec("Team", "TeamColor"),
+            Some(ValueSpec::BrickColor)
+        ));
+        assert!(matches!(
+            value_spec("Player", "TeamColor"),
+            Some(ValueSpec::BrickColor)
+        ));
+        assert!(matches!(
+            value_spec("BasePart", "CollisionGroupId"),
+            Some(ValueSpec::UInt8)
+        ));
+        assert!(matches!(
+            value_spec("UnionOperation", "CollisionFidelity"),
+            Some(ValueSpec::CollisionFidelity)
+        ));
+        assert!(matches!(
+            value_spec("MeshPart", "CollisionFidelity"),
+            Some(ValueSpec::CollisionFidelity)
+        ));
+        assert!(matches!(
+            value_spec("MeshPart", "MeshId"),
+            Some(ValueSpec::StringSso)
+        ));
+        assert!(matches!(
+            value_spec("MeshPart", "TextureID"),
+            Some(ValueSpec::StringSso)
+        ));
+        assert!(matches!(
+            value_spec("MeshPart", "VertexCount"),
+            Some(ValueSpec::UInt32)
+        ));
+        assert!(matches!(
+            value_spec("MeshPart", "DoubleSided"),
+            Some(ValueSpec::BoolByte)
+        ));
     }
 
     #[test]
@@ -1501,8 +1882,125 @@ mod tests {
         assert_eq!(tty, "string");
         assert_eq!(txt.as_str().unwrap(), "Index");
 
-        // Unrelated class property name collision still returns None.
-        assert!(value_spec("BillboardGui", "Size").is_none());
+        // BillboardGui.Size now decodes as UDim2.
+        assert!(matches!(
+            value_spec("BillboardGui", "Size"),
+            Some(ValueSpec::UDim2)
+        ));
+    }
+
+    #[test]
+    fn m5_property_decoders_round_trip() {
+        let mut mem = MockMem::default();
+        mem.alloc(0x10_0000, 0x600)
+            .alloc(0x20_0000, 0x200) // world
+            .alloc(0x30_0000, 0x500) // collision group table
+            .alloc(0x70_0000, 0x1000)
+            .alloc(0x80_0000, 0x1000)
+            .alloc(0x90_0000, 0x1000);
+
+        let mut offsets = test_offsets();
+        let mut team_props = ClassProperties::new();
+        team_props.insert("TeamColor".into(), PropertyOffset::Direct(0xA0));
+        offsets.properties.insert("Team".into(), team_props);
+        let mut bb_props = ClassProperties::new();
+        bb_props.insert("Size".into(), PropertyOffset::Direct(0x120));
+        offsets.properties.insert("BillboardGui".into(), bb_props);
+        let mut tmp_props = ClassProperties::new();
+        tmp_props.insert("CollisionFidelity".into(), PropertyOffset::Direct(0x239));
+        offsets
+            .properties
+            .insert("TriangleMeshPart".into(), tmp_props);
+        let mut mp_props = ClassProperties::new();
+        mp_props.insert("MeshId".into(), PropertyOffset::Direct(0x310));
+        offsets.properties.insert("MeshPart".into(), mp_props);
+        offsets.properties.get_mut("BasePart").unwrap().insert(
+            "CollisionGroupId".into(),
+            PropertyOffset::Via {
+                offset: 0x1BD,
+                via: "Primitive".into(),
+            },
+        );
+
+        // TeamColor known (21 = Bright red) and unknown (9999).
+        mem.set_u32(0x10_0000, 21);
+        let bc = read_value(&mem, &offsets, &ValueSpec::BrickColor, 0x10_0000).unwrap();
+        assert_eq!(bc["number"], 21);
+        assert_eq!(bc["name"], "Bright red");
+        assert!((bc["color"]["r"].as_f64().unwrap() - 196.0 / 255.0).abs() < 1e-6);
+
+        mem.set_u32(0x10_0000, 9999);
+        let bc_unk = read_value(&mem, &offsets, &ValueSpec::BrickColor, 0x10_0000).unwrap();
+        assert_eq!(bc_unk, json!({ "number": 9999 }));
+
+        // UDim2 (10, 0, 2.5, -4)
+        mem.set_f32(0x10_0010, 10.0);
+        mem.put(0x10_0014, &0i32.to_le_bytes());
+        mem.set_f32(0x10_0018, 2.5);
+        mem.put(0x10_001C, &(-4i32).to_le_bytes());
+        let ud = read_value(&mem, &offsets, &ValueSpec::UDim2, 0x10_0010).unwrap();
+        assert_eq!(ud["x"]["scale"], 10.0);
+        assert_eq!(ud["x"]["offset"], 0);
+        assert_eq!(ud["y"]["scale"], 2.5);
+        assert_eq!(ud["y"]["offset"], -4);
+
+        // CollisionFidelity (3 = PreciseConvexDecomposition)
+        mem.set_u8(0x10_0020, 3);
+        let cf = read_value(&mem, &offsets, &ValueSpec::CollisionFidelity, 0x10_0020).unwrap();
+        assert_eq!(cf["name"], "PreciseConvexDecomposition");
+        assert_eq!(cf["value"], 3);
+
+        // CollisionGroup name resolution via World.CollisionGroupTable.
+        let mut fx = fixture();
+        fx.offsets.properties.get_mut("BasePart").unwrap().insert(
+            "CollisionGroupId".into(),
+            PropertyOffset::Via {
+                offset: 0x1BD,
+                via: "Primitive".into(),
+            },
+        );
+        fx.offsets
+            .properties
+            .get_mut("Workspace")
+            .unwrap()
+            .insert("World".into(), PropertyOffset::Direct(0x430));
+        fx.offsets.properties.get_mut("Workspace").unwrap().insert(
+            "CollisionGroupTable".into(),
+            PropertyOffset::Via {
+                offset: 0x488,
+                via: "World".into(),
+            },
+        );
+        let mut cgt = ClassProperties::new();
+        cgt.insert("Names".into(), PropertyOffset::Direct(0x0));
+        cgt.insert("Masks".into(), PropertyOffset::Direct(0x400));
+        fx.offsets
+            .properties
+            .insert("CollisionGroupTable".into(), cgt);
+
+        fx.mem.alloc(0xA0_0000, 0x600); // world
+        fx.mem.alloc(0xB0_0000, 0x600); // table
+                                        // WS is at 0x20_0000 in fixture()
+        fx.mem.set_u64(0x20_0000 + 0x430, 0xA0_0000);
+        fx.mem.set_u64(0xA0_0000 + 0x488, 0xB0_0000);
+        fx.mem.set_sso(0xB0_0000, "Default");
+        fx.mem.set_sso(0xB0_0020, "RbxKitPassable");
+        fx.mem.set_u32(0xB0_0400, 0xFFFF_FFFD);
+        fx.mem.set_u32(0xB0_0404, 0xFFFF_FFFE);
+        fx.mem.set_u8(fx.prim + 0x1BD, 1);
+
+        let (ty, grp) = supported_value(
+            get(
+                &fx.mem,
+                &fx.offsets,
+                fx.data_model,
+                "Workspace.Baseplate",
+                "CollisionGroup",
+            )
+            .unwrap(),
+        );
+        assert_eq!(ty, "string");
+        assert_eq!(grp, "RbxKitPassable");
     }
 
     #[test]

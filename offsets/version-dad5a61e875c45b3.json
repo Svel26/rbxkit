@@ -1,0 +1,2445 @@
+{
+  "clientVersion": "version-dad5a61e875c45b3",
+  "clientDisplayVersion": "0.751.0.7511608",
+  "platform": "windows-x64",
+  "source": "https://www.rbxoffsets.com/api/v1/windows/offsets/version-dad5a61e875c45b3/verified/offsets.json",
+  "retrievedAt": "2026-12-29",
+  "instance": {
+    "children_container": "0x70",
+    "name": "0x68",
+    "name_field": "0x0",
+    "class_descriptor": "0x18",
+    "class_name_field": "0x8",
+    "parent": "0x60"
+  },
+  "datamodel": {
+    "fake_data_model_pointer": "0x940F410",
+    "fake_data_model_to_datamodel": "0x1F8",
+    "creator_id": "0x198",
+    "game_id": "0x1A0",
+    "place_id": "0x1A8",
+    "place_version": "0x1C4"
+  },
+  "properties": {
+    "AccessoryDescription": {
+      "AssetId": "0xA8",
+      "IsLayered": "0xE0",
+      "Order": "0xD8",
+      "Position": "0xB0",
+      "Puffiness": "0xDC",
+      "Rotation": "0xBC",
+      "Scale": "0xC8"
+    },
+    "Accoutrement": {
+      "AttachmentPoint": "0xA0",
+      "BackendAccoutrementState": "0xD0"
+    },
+    "AdGui": {
+      "EnableVideoAds": "0x644"
+    },
+    "AdPlacement": {
+      "PlacementId": "0x118",
+      "Visible": "0x124"
+    },
+    "AdPortal": {
+      "PortalVersion": "0xC0"
+    },
+    "AirController": {
+      "BalanceMaxTorque": "0xD4",
+      "BalanceSpeed": "0xD8",
+      "LinearImpulse": "0xC8",
+      "MaintainAngularMomentum": "0xE8",
+      "MaintainLinearMomentum": "0xE9",
+      "MoveMaxForce": "0xDC",
+      "TurnMaxTorque": "0xE0",
+      "TurnSpeedFactor": "0xE4"
+    },
+    "AlignOrientation": {
+      "CFrame": "0x158",
+      "MaxAngularVelocity": "0x18C",
+      "MaxTorque": "0x190",
+      "Responsiveness": "0x198"
+    },
+    "AlignPosition": {
+      "MaxAxesForce": "0x158",
+      "MaxForce": "0x178",
+      "ReactionForceEnabled": "0x189",
+      "Responsiveness": "0x184"
+    },
+    "AngularVelocity": {
+      "AngularVelocity": "0x158",
+      "ReactionTorqueEnabled": "0x16C"
+    },
+    "AnimationClip": {
+      "Guid": "0xA8",
+      "Loop": "0xB4"
+    },
+    "AnimationConstraint": {
+      "AngularDamping": "0x158",
+      "AngularStrength": "0x15C",
+      "LinearDamping": "0x160",
+      "LinearStrength": "0x164",
+      "MaxForce": "0x168",
+      "MaxTorque": "0x16C"
+    },
+    "AnimationPlayer": {
+      "AutoPlay": "0x140",
+      "CurrentFrame": "0x138",
+      "Enabled": "0x141",
+      "IsActive": "0x142",
+      "Loop": "0x144",
+      "Speed": "0x13C",
+      "TimePosition": "0x130"
+    },
+    "AnimationStreamTrack": {
+      "WeightTarget": "0xA8"
+    },
+    "AnimationTrack": {
+      "Looped": "0xCD",
+      "Speed": "0xBC",
+      "TimePosition": "0xC0",
+      "WeightTarget": "0xC8"
+    },
+    "Animator": {
+      "AnimTrackMetadata0": "0x38C",
+      "AnimTrackMetadata1": "0x390",
+      "AnimTrackMetadata10": "0x394",
+      "AnimTrackMetadata11": "0x398",
+      "AnimTrackMetadata12": "0x39C",
+      "AnimTrackMetadata13": "0x3A0",
+      "AnimTrackMetadata14": "0x3A4",
+      "AnimTrackMetadata15": "0x3A8",
+      "AnimTrackMetadata2": "0x3AC",
+      "AnimTrackMetadata3": "0x3B0",
+      "AnimTrackMetadata4": "0x3B4",
+      "AnimTrackMetadata5": "0x3B8",
+      "AnimTrackMetadata6": "0x3BC",
+      "AnimTrackMetadata7": "0x3C0",
+      "AnimTrackMetadata8": "0x3C4",
+      "AnimTrackMetadata9": "0x3C8",
+      "AnimTrackPlayState0": "0xD8",
+      "AnimTrackPlayState1": "0xE8",
+      "AnimTrackPlayState10": "0xF8",
+      "AnimTrackPlayState11": "0x108",
+      "AnimTrackPlayState12": "0x118",
+      "AnimTrackPlayState13": "0x128",
+      "AnimTrackPlayState14": "0x138",
+      "AnimTrackPlayState15": "0x148",
+      "AnimTrackPlayState2": "0x158",
+      "AnimTrackPlayState3": "0x168",
+      "AnimTrackPlayState4": "0x178",
+      "AnimTrackPlayState5": "0x188",
+      "AnimTrackPlayState6": "0x198",
+      "AnimTrackPlayState7": "0x1A8",
+      "AnimTrackPlayState8": "0x1B8",
+      "AnimTrackPlayState9": "0x1C8",
+      "AnimTrackWeight0": "0x1D8",
+      "AnimTrackWeight1": "0x1E8",
+      "AnimTrackWeight10": "0x1F8",
+      "AnimTrackWeight11": "0x208",
+      "AnimTrackWeight12": "0x218",
+      "AnimTrackWeight13": "0x228",
+      "AnimTrackWeight14": "0x238",
+      "AnimTrackWeight15": "0x248",
+      "AnimTrackWeight2": "0x258",
+      "AnimTrackWeight3": "0x268",
+      "AnimTrackWeight4": "0x278",
+      "AnimTrackWeight5": "0x288",
+      "AnimTrackWeight6": "0x298",
+      "AnimTrackWeight7": "0x2A8",
+      "AnimTrackWeight8": "0x2B8",
+      "AnimTrackWeight9": "0x2C8",
+      "AnimationId0": "0x2D8",
+      "AnimationId1": "0x2E0",
+      "AnimationId10": "0x2E8",
+      "AnimationId11": "0x2F0",
+      "AnimationId12": "0x2F8",
+      "AnimationId13": "0x300",
+      "AnimationId14": "0x308",
+      "AnimationId15": "0x310",
+      "AnimationId2": "0x318",
+      "AnimationId3": "0x320",
+      "AnimationId4": "0x328",
+      "AnimationId5": "0x330",
+      "AnimationId6": "0x338",
+      "AnimationId7": "0x340",
+      "AnimationId8": "0x348",
+      "AnimationId9": "0x350",
+      "PreferLodEnabled": "0x3CC",
+      "RootMotion": "0x358",
+      "RootMotionWeight": "0x388"
+    },
+    "ArcHandles": {
+      "Axes": "0x108",
+      "MouseButton1DownConnectionCount": "0x10C",
+      "MouseButton1UpConnectionCount": "0x110",
+      "MouseDragConnectionCount": "0x114",
+      "MouseEnterConnectionCount": "0x118",
+      "MouseLeaveConnectionCount": "0x11C"
+    },
+    "AssetDeliveryProxy": {
+      "Interface": "0xB0"
+    },
+    "AssetService": {
+      "AllowInsertFreeAssets": "0xA8"
+    },
+    "Atmosphere": {
+      "Color": "0xA0",
+      "Decay": "0xAC",
+      "Density": "0xB8",
+      "Glare": "0xBC",
+      "Haze": "0xC0",
+      "StartDistance": "0xC8"
+    },
+    "Attachment": {
+      "Axis": "0xA0"
+    },
+    "AudioChorus": {
+      "Mix": "0x124",
+      "Rate": "0x128"
+    },
+    "AudioCompressor": {
+      "Attack": "0x120",
+      "Bypass": "0x134",
+      "MakeupGain": "0x124",
+      "Ratio": "0x128",
+      "Release": "0x12C",
+      "Threshold": "0x130"
+    },
+    "AudioDeviceInput": {
+      "Active": "0x160",
+      "DictationEnabled": "0x161",
+      "EchoCancellation": "0x162",
+      "GainControl": "0x163",
+      "Muted": "0x164",
+      "MutedByLocalUser": "0x165",
+      "NoiseSuppression": "0x166",
+      "Volume": "0x15C"
+    },
+    "AudioEcho": {
+      "Bypass": "0x134",
+      "DelayTime": "0x120",
+      "DryLevel": "0x124",
+      "Feedback": "0x128",
+      "RampTime": "0x12C",
+      "WetLevel": "0x130"
+    },
+    "AudioEmitter": {
+      "AcousticSimulationEnabled": "0x168",
+      "AudioInteractionGroup": "0x138"
+    },
+    "AudioEqualizer": {
+      "Bypass": "0x134",
+      "HighGain": "0x128",
+      "LowGain": "0x12C",
+      "MidGain": "0x130",
+      "MidRange": "0x120"
+    },
+    "AudioFilter": {
+      "Bypass": "0x130",
+      "Frequency": "0x124",
+      "Gain": "0x128"
+    },
+    "AudioFlanger": {
+      "Mix": "0x124",
+      "Rate": "0x128"
+    },
+    "AudioGate": {
+      "Attack": "0x128",
+      "Bypass": "0x130",
+      "Threshold": "0x120"
+    },
+    "AudioLimiter": {
+      "Release": "0x124"
+    },
+    "AudioListener": {
+      "AudioInteractionGroup": "0x138"
+    },
+    "AudioPlayer": {
+      "Asset": "0x128",
+      "AutoPlay": "0x159",
+      "LoopRegion": "0x140",
+      "Volume": "0x154"
+    },
+    "AudioReverb": {
+      "DecayRatio": "0x120",
+      "DecayTime": "0x124",
+      "Density": "0x128",
+      "Diffusion": "0x12C",
+      "DryLevel": "0x130",
+      "EarlyDelayTime": "0x134",
+      "HighCutFrequency": "0x138",
+      "LateDelayTime": "0x13C",
+      "LowShelfFrequency": "0x140",
+      "ReferenceFrequency": "0x148",
+      "WetLevel": "0x14C"
+    },
+    "AudioSearchParams": {
+      "MaxPageSize": "0x148"
+    },
+    "AudioSpeechToText": {
+      "DictationEnabled": "0x188",
+      "DisableVoiceDetection": "0x189",
+      "EnableVolumeCheck": "0x18A",
+      "Enabled": "0x18B",
+      "Streaming": "0x18C",
+      "VoiceDetected": "0x18D",
+      "VoiceDetectedOverride": "0x18E"
+    },
+    "AudioStreamReader": {
+      "SampleRate": "0x120"
+    },
+    "AudioStreamWriter": {
+      "SampleRate": "0x120"
+    },
+    "AudioTextToSpeech": {
+      "AutoLocalize": "0x178",
+      "Pitch": "0x168",
+      "PlaybackSpeed": "0x16C",
+      "Speed": "0x170",
+      "Volume": "0x174"
+    },
+    "AudioTremolo": {
+      "Depth": "0x120",
+      "Duty": "0x124",
+      "Frequency": "0x128",
+      "Shape": "0x12C",
+      "Skew": "0x130",
+      "Square": "0x134"
+    },
+    "AudioWindSynthesizer": {
+      "Enabled": "0x134",
+      "Volume": "0x130"
+    },
+    "AuroraScript": {
+      "LODCriticality": "0x120"
+    },
+    "AuroraScriptObject": {
+      "FrameId": "0xB8",
+      "LODLevel": "0xBC",
+      "MaxFrequency": "0xC0",
+      "PriorFrameInvoked": "0xC4"
+    },
+    "AuroraService": {
+      "BufferFullInputCount": "0xC8",
+      "InputDropRate": "0xCC",
+      "LockStepIdOffset": "0xDD",
+      "OutOfOrderInputCount": "0xD0",
+      "RollbackOffset": "0xD4",
+      "TooOldInputCount": "0xD8"
+    },
+    "AvatarAbilityRules": {
+      "EnableClimbing": "0x9C",
+      "EnableCrouching": "0x9D",
+      "EnableFallingDown": "0x9E",
+      "EnableGettingUp": "0x9F",
+      "EnableHolding": "0xA0"
+    },
+    "AvatarAccessoryRules": {
+      "CustomBackAccessoryId": "0xA0",
+      "CustomFaceAccessoryEnabled": "0x131",
+      "CustomFaceAccessoryId": "0xA8",
+      "CustomFrontAccessoryEnabled": "0x132",
+      "CustomFrontAccessoryId": "0xB0",
+      "CustomHairAccessoryEnabled": "0x133",
+      "CustomHairAccessoryId": "0xB8",
+      "CustomHeadAccessoryEnabled": "0x134",
+      "CustomHeadAccessoryId": "0xC0",
+      "CustomNeckAccessoryEnabled": "0x135",
+      "CustomNeckAccessoryId": "0xC8",
+      "CustomShoulderAccessoryEnabled": "0x136",
+      "CustomShoulderAccessoryId": "0xD0",
+      "CustomWaistAccessoryEnabled": "0x137",
+      "CustomWaistAccessoryId": "0xD8",
+      "EnableEmissives": "0x138",
+      "EnableSound": "0x139",
+      "EnableSpawnEffects": "0x13A",
+      "EnableVFX": "0x13B",
+      "LimitBounds": "0x118"
+    },
+    "AvatarAnimationRules": {
+      "CheerEmoteOverride": "0x98",
+      "CustomClimbAnimationEnabled": "0x178",
+      "CustomClimbAnimationId": "0xA8",
+      "CustomFallAnimationEnabled": "0x179",
+      "CustomFallAnimationId": "0xB0",
+      "CustomIdleAlt1AnimationEnabled": "0x17A",
+      "CustomIdleAlt1AnimationId": "0xB8",
+      "CustomIdleAlt2AnimationEnabled": "0x17B",
+      "CustomIdleAlt2AnimationId": "0xC0",
+      "CustomIdleAnimationEnabled": "0x17C",
+      "CustomIdleAnimationId": "0xC8",
+      "CustomJumpAnimationEnabled": "0x17D",
+      "CustomJumpAnimationId": "0xD0",
+      "CustomRunAnimationEnabled": "0x17E",
+      "CustomRunAnimationId": "0xD8",
+      "CustomSwimAnimationEnabled": "0x17F",
+      "CustomSwimAnimationId": "0xE0",
+      "CustomSwimIdleAnimationEnabled": "0x180",
+      "CustomSwimIdleAnimationId": "0xE8",
+      "CustomWalkAnimationEnabled": "0x181",
+      "CustomWalkAnimationId": "0xF0",
+      "Dance2EmoteOverride": "0xF8",
+      "Dance3EmoteOverride": "0x100",
+      "DanceEmoteOverride": "0x108",
+      "LaughEmoteOverride": "0x130",
+      "PointEmoteOverride": "0x140",
+      "WaveEmoteOverride": "0x168"
+    },
+    "AvatarBodyRules": {
+      "CustomBodyBundleId": "0x98",
+      "CustomEyebrowEnabled": "0x164",
+      "CustomEyebrowId": "0xA0",
+      "CustomEyelashEnabled": "0x165",
+      "CustomEyelashId": "0xA8",
+      "CustomFaceEnabled": "0x166",
+      "CustomFaceId": "0xB0",
+      "CustomHeadEnabled": "0x167",
+      "CustomHeadId": "0xB8",
+      "CustomLeftArmEnabled": "0x168",
+      "CustomLeftArmId": "0xC0",
+      "CustomLeftLegEnabled": "0x169",
+      "CustomLeftLegId": "0xC8",
+      "CustomMoodEnabled": "0x16A",
+      "CustomMoodId": "0xD0",
+      "CustomRightArmEnabled": "0x16B",
+      "CustomRightArmId": "0xD8",
+      "CustomRightLegEnabled": "0x16C",
+      "CustomRightLegId": "0xE0",
+      "CustomTorsoEnabled": "0x16D",
+      "CustomTorsoId": "0xE8",
+      "KeepPlayerHead": "0x16E"
+    },
+    "AvatarClothingRules": {
+      "CustomClassicPantsAccessoryEnabled": "0x16C",
+      "CustomClassicPantsAccessoryId": "0xB0",
+      "CustomClassicShirtsAccessoryEnabled": "0x16D",
+      "CustomClassicShirtsAccessoryId": "0xB8",
+      "CustomClassicTShirtsAccessoryEnabled": "0x16E",
+      "CustomClassicTShirtsAccessoryId": "0xC0",
+      "CustomDressSkirtAccessoryEnabled": "0x16F",
+      "CustomDressSkirtAccessoryId": "0xC8",
+      "CustomJacketAccessoryEnabled": "0x170",
+      "CustomJacketAccessoryId": "0xD0",
+      "CustomLeftShoesAccessoryEnabled": "0x171",
+      "CustomLeftShoesAccessoryId": "0xD8",
+      "CustomPantsAccessoryEnabled": "0x172",
+      "CustomPantsAccessoryId": "0xE0",
+      "CustomRightShoesAccessoryEnabled": "0x173",
+      "CustomRightShoesAccessoryId": "0xE8",
+      "CustomShirtAccessoryEnabled": "0x174",
+      "CustomShirtAccessoryId": "0xF0",
+      "CustomShortsAccessoryEnabled": "0x175",
+      "CustomShortsAccessoryId": "0xF8",
+      "CustomSweaterAccessoryEnabled": "0x176",
+      "CustomSweaterAccessoryId": "0x100",
+      "CustomTShirtAccessoryEnabled": "0x177",
+      "CustomTShirtAccessoryId": "0x108",
+      "LimitBounds": "0x158"
+    },
+    "AvatarEffectDescription": {
+      "AssetId": "0x98"
+    },
+    "AvatarSettings": {
+      "RulesSchemaVersion": "0xC8"
+    },
+    "BallSocketConstraint": {
+      "Radius": "0x15C",
+      "Restitution": "0x160",
+      "TwistUpperAngle": "0x168",
+      "UpperAngle": "0x16C"
+    },
+    "BaseCoreGuiConfiguration": {
+      "Enabled": "0x98"
+    },
+    "BasePart": {
+      "Anchored": {
+        "offset": "0x1B0",
+        "via": "Primitive"
+      },
+      "AudioCanCollide": "0x11F",
+      "BackParamA": "0xB0",
+      "BackParamB": "0xB4",
+      "BottomParamA": "0xC0",
+      "BottomParamB": "0xC4",
+      "CFrame": {
+        "offset": "0xB0",
+        "via": "Primitive"
+      },
+      "CanCollide": {
+        "offset": "0x1BE",
+        "via": "Primitive"
+      },
+      "CastShadow": "0x120",
+      "CollisionGroupId": {
+        "offset": "0x1BD",
+        "via": "Primitive"
+      },
+      "CollisionGroupReplicate": "0xB8",
+      "Color": "0x11C",
+      "Geometry": {
+        "offset": "0x210",
+        "via": "Primitive"
+      },
+      "LeftParamB": "0xE4",
+      "LocalTransparencyModifier": "0xF0",
+      "Locked": "0x121",
+      "Massless": "0x122",
+      "Material": {
+        "offset": "0x256",
+        "via": "Primitive"
+      },
+      "Position": {
+        "offset": "0xD4",
+        "via": "Primitive"
+      },
+      "Primitive": "0x178",
+      "Reflectance": "0xF4",
+      "RightParamA": "0xF8",
+      "RightParamB": "0xFC",
+      "Rotation": {
+        "offset": "0xB0",
+        "via": "Primitive"
+      },
+      "Size": {
+        "offset": "0x1C4",
+        "via": "Primitive"
+      },
+      "TopParamA": "0x108",
+      "TopParamB": "0x10C",
+      "Transparency": "0x118"
+    },
+    "BaseScript": {
+      "LinkedSource": "0xF0"
+    },
+    "BaseWrap": {
+      "CageMeshContent": "0xA0",
+      "HSRData": "0x138",
+      "HSRMeshIdData": "0x140",
+      "ImportInProcess": "0x1A8",
+      "ImportOrigin": "0x178"
+    },
+    "Beam": {
+      "Brightness": "0x168",
+      "CurveSize0": "0x16C",
+      "CurveSize1": "0x170",
+      "LightEmission": "0x174",
+      "LightInfluence": "0x178",
+      "LocalTransparencyModifier": "0x17C",
+      "Segments": "0x180",
+      "TextureLength": "0x184",
+      "TextureSpeed": "0x18C",
+      "Transparency": "0xA0",
+      "Width0": "0x190",
+      "Width1": "0x194",
+      "ZOffset": "0x198"
+    },
+    "BevelMesh": {
+      "Bevel": "0xC8",
+      "Data": "0xCC"
+    },
+    "BillboardGui": {
+      "Active": "0x58C",
+      "AlwaysOnTop": "0x58D",
+      "Brightness": "0x570",
+      "ClipsDescendants": "0x58E",
+      "CurrentDistance": "0x574",
+      "DistanceLowerLimit": "0x578",
+      "DistanceStep": "0x57C",
+      "DistanceUpperLimit": "0x580",
+      "ExtentsOffset": "0x538",
+      "ExtentsOffsetWorldSpace": "0x544",
+      "LightInfluence": "0x584",
+      "MaxDistance": "0x588",
+      "Size": "0x528",
+      "SizeOffset": "0x568",
+      "StudsOffset": "0x550",
+      "StudsOffsetWorldSpace": "0x55C"
+    },
+    "BloomEffect": {
+      "Intensity": "0xA0",
+      "Size": "0xA4"
+    },
+    "BlurEffect": {
+      "Size": "0xA0"
+    },
+    "BodyAngularVelocity": {
+      "AngularVelocity": "0x270"
+    },
+    "BodyColors": {
+      "HeadColor": "0xA8",
+      "HeadColor3": "0xAC",
+      "LeftArmColor": "0xB8",
+      "LeftArmColor3": "0xBC",
+      "LeftLegColor": "0xC8",
+      "RightArmColor": "0xD8",
+      "RightArmColor3": "0xDC",
+      "RightLegColor": "0xE8",
+      "RightLegColor3": "0xEC",
+      "TorsoColor": "0xF8"
+    },
+    "BodyGyro": {
+      "D": "0x2AC",
+      "P": "0x2B0"
+    },
+    "BodyPartDescription": {
+      "AssetId": "0xC8"
+    },
+    "BodyPosition": {
+      "MaxForce": "0x270",
+      "P": "0x28C"
+    },
+    "BodyVelocity": {
+      "MaxForce": "0x270"
+    },
+    "Bone": {
+      "Transform": "0x168"
+    },
+    "BoolValue": {
+      "Value": "0xA0"
+    },
+    "BoxHandleAdornment": {
+      "DoubleSided": "0x1A0",
+      "Size": "0x190"
+    },
+    "BrickColorValue": {
+      "Value": "0xA0"
+    },
+    "BubbleChatConfiguration": {
+      "BackgroundColor3": "0xD8",
+      "BackgroundTransparency": "0xC0",
+      "BubbleDuration": "0xFC",
+      "BubblesSpacing": "0x100",
+      "Enabled": "0x114",
+      "LocalPlayerStudsOffset": "0xE4",
+      "MaxBubbles": "0x104",
+      "MaxDistance": "0x108",
+      "MinimizeDistance": "0x10C",
+      "TailVisible": "0x115",
+      "TextColor3": "0xF0",
+      "TextSize": "0xD0",
+      "VerticalStudsOffset": "0x110"
+    },
+    "BubbleChatMessageProperties": {
+      "BackgroundColor3": "0x110",
+      "BackgroundTransparency": "0xF8",
+      "TailVisible": "0x128",
+      "TextColor3": "0x11C",
+      "TextSize": "0x108"
+    },
+    "CFrameValue": {
+      "Value": "0xA0"
+    },
+    "Camera": {
+      "CFrame": "0xC0",
+      "CameraType": "0x120",
+      "FieldOfView": "0x128",
+      "HeadLocked": "0x14C",
+      "HeadScale": "0x130",
+      "NearPlaneZ": "0x138",
+      "OrthographicSize": "0x140",
+      "Position": "0xE4",
+      "Rotation": "0xC0",
+      "VRTiltAndRollEnabled": "0x14D",
+      "ViewStretch": "0x148",
+      "focus": "0xF0"
+    },
+    "CanvasGroup": {
+      "GroupTransparency": "0x66C",
+      "ResolutionScale": "0x670"
+    },
+    "CapturesViewConfiguration": {
+      "Open": "0xA0"
+    },
+    "ChannelSelectorSoundEffect": {
+      "Channel": "0xE8"
+    },
+    "ChannelTabsConfiguration": {
+      "AbsolutePosition": "0xFC",
+      "AbsoluteSize": "0x104",
+      "BackgroundColor3": "0xC0",
+      "BackgroundTransparency": "0xA0",
+      "Enabled": "0x10C",
+      "HoverBackgroundColor3": "0xCC",
+      "SelectedTabTextColor3": "0xD8",
+      "TextColor3": "0xE4",
+      "TextSize": "0xB0",
+      "TextStrokeColor3": "0xF0",
+      "TextStrokeTransparency": "0xB8"
+    },
+    "ChatInputBarConfiguration": {
+      "AbsolutePosition": "0x110",
+      "AbsoluteSize": "0x118",
+      "AutocompleteEnabled": "0x124",
+      "BackgroundColor3": "0xE0",
+      "BackgroundTransparency": "0xC0",
+      "Enabled": "0x125",
+      "IsFocused": "0x126",
+      "PlaceholderColor3": "0xEC",
+      "TextColor3": "0xF8",
+      "TextSize": "0xD0",
+      "TextStrokeColor3": "0x104",
+      "TextStrokeTransparency": "0xD8"
+    },
+    "ChatWindowConfiguration": {
+      "AbsolutePosition": "0xE4",
+      "AbsoluteSize": "0xEC",
+      "BackgroundColor3": "0xC0",
+      "BackgroundTransparency": "0xA0",
+      "Enabled": "0x108",
+      "HeightScale": "0xF4",
+      "TextColor3": "0xCC",
+      "TextSize": "0xB0",
+      "TextStrokeColor3": "0xD8",
+      "TextStrokeTransparency": "0xB8",
+      "WidthScale": "0x104"
+    },
+    "ChatWindowMessageProperties": {
+      "TextSize": "0x130"
+    },
+    "ChorusSoundEffect": {
+      "Depth": "0xE0",
+      "Mix": "0xE4",
+      "Rate": "0xE8"
+    },
+    "ClickDetector": {
+      "MaxActivationDistance": "0xD0"
+    },
+    "ClimbController": {
+      "AccelerationTime": "0xC8",
+      "BalanceMaxTorque": "0xCC",
+      "BalanceSpeed": "0xD0",
+      "MoveMaxForce": "0xD4"
+    },
+    "CloudClientService": {
+      "RobloxRealityFilterEnabled": "0xBA",
+      "SessionTimeLimit": "0xB0"
+    },
+    "Clouds": {
+      "Cover": "0xA4",
+      "Density": "0xA8"
+    },
+    "CollisionGroupTable": {
+      "Masks": "0x400",
+      "Names": "0x0"
+    },
+    "Color3Value": {
+      "Value": "0xA0"
+    },
+    "ColorCorrectionEffect": {
+      "Brightness": "0xDC",
+      "ColorLutIntensity": "0xE0",
+      "Contrast": "0xE4",
+      "Saturation": "0xE8",
+      "TintColor": "0xD0"
+    },
+    "CompressorSoundEffect": {
+      "Attack": "0xF0",
+      "GainMakeup": "0xF4",
+      "Ratio": "0xF8",
+      "Release": "0xFC",
+      "Threshold": "0x100"
+    },
+    "ConeHandleAdornment": {
+      "DoubleSided": "0x19C",
+      "Height": "0x190",
+      "Radius": "0x194"
+    },
+    "ControllerBase": {
+      "Active": "0xA4",
+      "MoveSpeedFactor": "0xA0"
+    },
+    "ControllerManager": {
+      "BaseMoveSpeed": "0x104",
+      "BaseTurnSpeed": "0x108",
+      "MovingDirection": "0xEC",
+      "UpDirection": "0xF8"
+    },
+    "ControllerPartSensor": {
+      "LadderSearchHeight": "0x28C",
+      "LadderSearchOffset": "0x290",
+      "SearchDistance": "0x294"
+    },
+    "CustomEvent": {
+      "PersistedCurrentValue": "0x98"
+    },
+    "CylinderHandleAdornment": {
+      "Angle": "0x190",
+      "Height": "0x194",
+      "InnerRadius": "0x198",
+      "Radius": "0x19C"
+    },
+    "CylindricalConstraint": {
+      "AngularResponsiveness": "0x1BC",
+      "AngularRestitution": "0x1C0",
+      "AngularSpeed": "0x1C4",
+      "AngularVelocity": "0x1C8",
+      "InclinationAngle": "0x1CC",
+      "LowerAngle": "0x1D0",
+      "MotorMaxAngularAcceleration": "0x1D4",
+      "MotorMaxTorque": "0x1D8",
+      "RotationAxisVisible": "0x1E9",
+      "SoftlockAngularServoUponReachingTarget": "0x1EA",
+      "TargetAngle": "0x1E0",
+      "UpperAngle": "0x1E4"
+    },
+    "DataModelMesh": {
+      "Offset": "0xA0",
+      "Scale": "0xAC"
+    },
+    "DataStoreGetOptions": {
+      "UseCache": "0x98"
+    },
+    "DataStoreInfo": {
+      "CreatedTime": "0xB8",
+      "UpdatedTime": "0xC0"
+    },
+    "DataStoreKeyInfo": {
+      "CreatedTime": "0xB8",
+      "UpdatedTime": "0xC0"
+    },
+    "DataStoreObjectVersionInfo": {
+      "CreatedTime": "0xB8",
+      "IsDeleted": "0xC0"
+    },
+    "DataStoreOptions": {
+      "AllScopes": "0x98"
+    },
+    "DataStoreService": {
+      "AutomaticRetry": "0xB0"
+    },
+    "Debris": {
+      "MaxItems": "0xB0"
+    },
+    "DebuggerBreakpoint": {
+      "Line": "0xA0"
+    },
+    "DebuggerManager": {
+      "DebuggingEnabled": "0xA8"
+    },
+    "Decal": {
+      "AutoLocalize": "0x280",
+      "Color3": "0x238",
+      "EmissiveMaskContent": "0xC8",
+      "EmissiveTint": "0x244",
+      "LocalTransparencyModifier": "0x264",
+      "MetalnessMapContent": "0x128",
+      "Rotation": "0x26C",
+      "RoughnessMapContent": "0x188",
+      "Shiny": "0x270",
+      "TextureContent": "0x1B8",
+      "TexturePackContent": "0x1E8",
+      "Transparency": "0x278",
+      "UVOffset": "0x250",
+      "UVScale": "0x258"
+    },
+    "DeferredAssetManagerService": {
+      "JoiningPlaceId": "0xB0",
+      "JoiningUniverseId": "0xB8",
+      "PregameLoadingScreenOnly": "0xC0"
+    },
+    "DepthOfFieldEffect": {
+      "FarIntensity": "0xA0",
+      "FocusDistance": "0xA4",
+      "InFocusRadius": "0xA8",
+      "NearIntensity": "0xAC"
+    },
+    "Dialog": {
+      "ConversationDistance": "0xE8",
+      "GoodbyeChoiceActive": "0xF8",
+      "TriggerDistance": "0xF4",
+      "TriggerOffset": "0xD8"
+    },
+    "DockWidgetPluginGui": {
+      "HostWidgetWasRestored": "0x638"
+    },
+    "DoubleConstrainedValue": {
+      "MaxValue": "0xA0"
+    },
+    "DragDetector": {
+      "ApplyAtCenterOfMass": "0x298",
+      "Axis": "0x228",
+      "DragFrame": "0x1C8",
+      "Enabled": "0x299",
+      "MaxDragAngle": "0x270",
+      "MaxDragTranslation": "0x234",
+      "MaxForce": "0x274",
+      "MaxTorque": "0x278",
+      "MinDragAngle": "0x27C",
+      "MinDragTranslation": "0x240",
+      "PhysicalDragHitPoint": "0x24C",
+      "PhysicalDragIsInVR": "0x29A",
+      "PhysicalDragTargetFrame": "0x1F8",
+      "Responsiveness": "0x288",
+      "RunLocally": "0x29B",
+      "SecondaryAxis": "0x258",
+      "TrackballRadialPullFactor": "0x28C",
+      "TrackballRollFactor": "0x290"
+    },
+    "EchoSoundEffect": {
+      "Delay": "0xE0",
+      "DryLevel": "0xE4",
+      "Feedback": "0xE8",
+      "WetLevel": "0xEC"
+    },
+    "EqualizerSoundEffect": {
+      "HighGain": "0xE0",
+      "LowGain": "0xE4",
+      "MidGain": "0xE8"
+    },
+    "ExperienceInviteOptions": {
+      "InviteUser": "0xF8"
+    },
+    "ExperienceStateCaptureService": {
+      "AnimatedImageLabelSelectionEnabled": "0xAC",
+      "HiddenSelectionEnabled": "0xAD",
+      "IsInBackground": "0xAE",
+      "IsInCaptureMode": "0xAF"
+    },
+    "Explosion": {
+      "BlastPressure": "0xE4",
+      "BlastRadius": "0xE8",
+      "LocalTransparencyModifier": "0xF4"
+    },
+    "FaceControls": {
+      "ChinRaiser": "0xC8",
+      "ChinRaiserUpperLip": "0xCC",
+      "Corrugator": "0xD0",
+      "EyesLookDown": "0xD4",
+      "EyesLookLeft": "0xD8",
+      "EyesLookRight": "0xDC",
+      "EyesLookUp": "0xE0",
+      "FlatPucker": "0xE4",
+      "Funneler": "0xE8",
+      "InternalOverrideFACSData": "0xA0",
+      "JawDrop": "0xEC",
+      "JawLeft": "0xF0",
+      "JawRight": "0xF4",
+      "LeftBrowLowerer": "0xF8",
+      "LeftCheekPuff": "0xFC",
+      "LeftCheekRaiser": "0x100",
+      "LeftDimpler": "0x104",
+      "LeftEyeClosed": "0x108",
+      "LeftEyeUpperLidRaiser": "0x10C",
+      "LeftInnerBrowRaiser": "0x110",
+      "LeftLipCornerDown": "0x114",
+      "LeftLipCornerPuller": "0x118",
+      "LeftLipStretcher": "0x11C",
+      "LeftLowerLipDepressor": "0x120",
+      "LeftNoseWrinkler": "0x124",
+      "LeftOuterBrowRaiser": "0x128",
+      "LeftUpperLipRaiser": "0x12C",
+      "LipPresser": "0x130",
+      "LipsTogether": "0x134",
+      "LowerLipSuck": "0x138",
+      "MouthLeft": "0x13C",
+      "MouthRight": "0x140",
+      "Pucker": "0x144",
+      "RightBrowLowerer": "0x148",
+      "RightCheekPuff": "0x14C",
+      "RightCheekRaiser": "0x150",
+      "RightDimpler": "0x154",
+      "RightEyeClosed": "0x158",
+      "RightEyeUpperLidRaiser": "0x15C",
+      "RightInnerBrowRaiser": "0x160",
+      "RightLipCornerDown": "0x164",
+      "RightLipCornerPuller": "0x168",
+      "RightLipStretcher": "0x16C",
+      "RightLowerLipDepressor": "0x170",
+      "RightNoseWrinkler": "0x174",
+      "RightOuterBrowRaiser": "0x178",
+      "RightUpperLipRaiser": "0x17C",
+      "TongueDown": "0x180",
+      "TongueOut": "0x184",
+      "TongueUp": "0x188",
+      "UpperLipSuck": "0x18C"
+    },
+    "FeatureMatchingTable": {
+      "Data": "0xC0"
+    },
+    "FeatureSearchParams": {
+      "AnchorCostScale": "0x68",
+      "AnchorIgnoresTagFilters": "0x80",
+      "AnchorRow": "0x6C",
+      "MaxDistance": "0x70",
+      "MaxResults": "0x74",
+      "NormalizationKey": "0x58",
+      "ReturnChannelCosts": "0x81",
+      "SelectionSeed": "0x60",
+      "SelectionTemperature": "0x7C"
+    },
+    "Fire": {
+      "Color": "0xA0",
+      "Enabled": "0xC8",
+      "Heat": "0xC0",
+      "TimeScale": "0xBC"
+    },
+    "Flag": {
+      "TeamColor": "0x5B0"
+    },
+    "FlagStand": {
+      "TeamColor": "0x1C8"
+    },
+    "FlangeSoundEffect": {
+      "Depth": "0xE0",
+      "Mix": "0xE4",
+      "Rate": "0xE8"
+    },
+    "FloorWire": {
+      "CycleOffset": "0x130",
+      "StudsBetweenTextures": "0x134",
+      "TextureSize": "0x128",
+      "Velocity": "0x138",
+      "WireRadius": "0x13C"
+    },
+    "FollowRotationBoneBehavior": {
+      "Weight": "0xB0"
+    },
+    "FollowTwistBoneBehavior": {
+      "CounterRotate": "0xDC",
+      "Weight": "0xD8"
+    },
+    "ForceField": {
+      "Visible": "0xA0"
+    },
+    "FriendsCallingInstance": {
+      "InitiatorUserId": "0xD8",
+      "IsDeafened": "0xEC",
+      "Volume": "0xE8"
+    },
+    "FriendsCallingParticipant": {
+      "IsLocalMuted": "0xB0",
+      "IsSpeaking": "0xB1",
+      "UserId": "0x98"
+    },
+    "FunctionalTest": {
+      "AllowSleep": "0xC0",
+      "HasMigratedSettingsToTestService": "0xC1"
+    },
+    "GamepadService": {
+      "GamepadCursorEnabled": "0xB0"
+    },
+    "GetTextBoundsParams": {
+      "Font": "0xC0",
+      "Text": "0xA0",
+      "Width": "0xCC"
+    },
+    "Glue": {
+      "F0": "0x170",
+      "F1": "0x17C",
+      "F2": "0x188",
+      "F3": "0x194"
+    },
+    "GroundController": {
+      "AccelerationLean": "0xC8",
+      "AccelerationTime": "0xCC",
+      "BalanceMaxTorque": "0xD0",
+      "BalanceSpeed": "0xD4",
+      "DecelerationTime": "0xD8",
+      "Friction": "0xDC",
+      "FrictionWeight": "0xE0",
+      "GroundOffset": "0xE4",
+      "StandForce": "0xE8",
+      "TurnSpeedFactor": "0xF0"
+    },
+    "GuiBase2D": {
+      "AbsolutePosition": "0xF4",
+      "AbsoluteRotation": "0xD0",
+      "AbsoluteSize": "0xFC",
+      "AutoLocalize": "0x11C",
+      "IsNotOccluded": "0x11D",
+      "ReplicatedInsertionOrder": "0x104",
+      "SelectionGroup": "0x11E",
+      "TotalGroupScale": "0x118"
+    },
+    "GuiBase3d": {
+      "Color3": "0xC0",
+      "Transparency": "0xCC",
+      "Visible": "0xD0"
+    },
+    "GuiButton": {
+      "AutoButtonColor": "0x6AC",
+      "Modal": "0x6AD",
+      "MouseButton1ClickConnectionCount": "0x690",
+      "MouseButton1DownConnectionCount": "0x694",
+      "MouseButton1UpConnectionCount": "0x698",
+      "MouseButton2ClickConnectionCount": "0x69C",
+      "MouseButton2DownConnectionCount": "0x6A0",
+      "Selected": "0x6AE"
+    },
+    "GuiObject": {
+      "Active": "0x340",
+      "BackgroundTransparency": "0x2FC",
+      "DragBeginConnectionCount": "0x308",
+      "DragStoppedConnectionCount": "0x30C",
+      "Draggable": "0x342",
+      "Interactable": "0x343",
+      "MouseEnterConnectionCount": "0x318",
+      "MouseLeaveConnectionCount": "0x31C",
+      "MouseMovedConnectionCount": "0x320",
+      "MouseWheelBackwardConnectionCount": "0x324",
+      "MouseWheelForwardConnectionCount": "0x328",
+      "Position": "0x2A8",
+      "Rotation": "0x32C",
+      "Selectable": "0x344",
+      "Size": "0x2C8",
+      "Visible": "0x345",
+      "ZIndex": "0x33C"
+    },
+    "GuiService": {
+      "CoreUISafeAreaInsetBottomRight": "0x100",
+      "CoreUISafeAreaInsetTopLeft": "0x108",
+      "FullscreenViewport": "0xD0",
+      "GuiNavigationEnabled": "0x134",
+      "HardwareSafeAreaInsetBottomRight": "0x110",
+      "HardwareSafeAreaInsetTopLeft": "0x118",
+      "MenuIsOpen": "0x135",
+      "ScreenContextRawScreenScale": "0x12C",
+      "ScreenContextTopbarInset": "0xE0",
+      "TouchControlsEnabled": "0x136",
+      "ViewportSizeInMM": "0x120"
+    },
+    "HandleAdornment": {
+      "AlwaysOnTop": "0x144",
+      "CFrame": "0x100",
+      "SizeRelativeOffset": "0x130",
+      "ZIndex": "0x140"
+    },
+    "Handles": {
+      "Faces": "0x108",
+      "MouseButton1DownConnectionCount": "0x10C",
+      "MouseButton1UpConnectionCount": "0x110",
+      "MouseDragConnectionCount": "0x114",
+      "MouseEnterConnectionCount": "0x118",
+      "MouseLeaveConnectionCount": "0x11C"
+    },
+    "HapticEffect": {
+      "Looped": "0xD4",
+      "Position": "0xC0",
+      "Radius": "0xCC"
+    },
+    "Highlight": {
+      "Enabled": "0xDC",
+      "FillColor": "0xB0",
+      "FillTransparency": "0xCC",
+      "LineThickness": "0xD0",
+      "OutlineColor": "0xBC",
+      "OutlineTransparency": "0xD4"
+    },
+    "HingeConstraint": {
+      "AngularResponsiveness": "0x15C",
+      "AngularSpeed": "0x160",
+      "AngularVelocity": "0x164",
+      "LowerAngle": "0x168",
+      "MotorMaxAcceleration": "0x16C",
+      "MotorMaxTorque": "0x170",
+      "Radius": "0x174",
+      "Restitution": "0x178",
+      "SoftlockServoUponReachingTarget": "0x189",
+      "TargetAngle": "0x180",
+      "UpperAngle": "0x184"
+    },
+    "HopperBin": {
+      "Active": "0x464"
+    },
+    "HttpService": {
+      "HttpEnabled": "0xA8"
+    },
+    "Humanoid": {
+      "AutoJumpEnabled": "0x1CC",
+      "AutoRotate": "0x1CD",
+      "AutomaticScalingEnabled": "0x1CE",
+      "BodyPartsCollidableOnDeath": "0x1CF",
+      "BreakJointsOnDeath": "0x1D0",
+      "CameraMaxDistance": "0x164",
+      "CameraMinDistance": "0x168",
+      "EvaluateStateMachine": "0x1D1",
+      "FinishedState": "0x1D2",
+      "Health": "0x184",
+      "HealthDisplayDistance": "0x17C",
+      "Health_XML": "0x184",
+      "HipHeight": "0x188",
+      "InternalAnimationHipHeight": "0x18C",
+      "InternalAvatarRulesRootPartSize": "0x11C",
+      "InternalAvatarRulesRootPartSizeScalesWithBody": "0x1D3",
+      "InternalBodyScale": "0x128",
+      "InternalHeadScale": "0x190",
+      "InternalOriginalHipHeight": "0x194",
+      "Jump": "0x1D4",
+      "JumpHeight": "0x198",
+      "JumpPower": "0x19C",
+      "MaxHealth": "0x1A0",
+      "MaxSlopeAngle": "0x1A4",
+      "MoveDirection": "0x134",
+      "NameDisplayDistance": "0x1A8",
+      "NoFloorTimerState": "0x1B4",
+      "PlatformStand": "0x1D5",
+      "RequiresNeck": "0x1D6",
+      "Sit": "0x1D7",
+      "Strafe": "0x1D8",
+      "TargetPoint": "0x140",
+      "TimerState": "0x1C0",
+      "UseJumpPower": "0x1D9",
+      "WalkAngleError": "0x1C4",
+      "WalkDirection": "0x14C",
+      "WalkSpeed": "0x1C8",
+      "WalkToPoint": "0x158"
+    },
+    "HumanoidDescription": {
+      "BodyTypeScale": "0x120",
+      "ClimbAnimation": "0xC0",
+      "DepthScale": "0x124",
+      "Face": "0xC8",
+      "FallAnimation": "0xD0",
+      "GraphicTShirt": "0xD8",
+      "HeadScale": "0x128",
+      "HeightScale": "0x12C",
+      "IdleAnimation": "0xE0",
+      "JumpAnimation": "0xE8",
+      "MoodAnimation": "0xF0",
+      "NumberEmotesLoaded": "0x130",
+      "Pants": "0xF8",
+      "ProportionScale": "0x134",
+      "ResetIncludesBodyParts": "0x13C",
+      "RunAnimation": "0x100",
+      "Shirt": "0x108",
+      "StaticFacialAnimation": "0x13D",
+      "SwimAnimation": "0x110",
+      "UseAvatarSettings": "0x13E",
+      "WalkAnimation": "0x118",
+      "WidthScale": "0x138"
+    },
+    "HumanoidRigDescription": {
+      "ChestRangeMax": "0x668",
+      "ChestRangeMin": "0x674",
+      "ChestSize": "0x878",
+      "ChestTposeAdjustment": "0x218",
+      "HeadBaseRangeMax": "0x680",
+      "HeadBaseRangeMin": "0x68C",
+      "HeadBaseSize": "0x87C",
+      "HeadBaseTposeAdjustment": "0x248",
+      "LeftAnkleRangeMax": "0x698",
+      "LeftAnkleRangeMin": "0x6A4",
+      "LeftAnkleSize": "0x880",
+      "LeftAnkleTposeAdjustment": "0x278",
+      "LeftClavicleRangeMax": "0x6B0",
+      "LeftClavicleRangeMin": "0x6BC",
+      "LeftClavicleSize": "0x884",
+      "LeftClavicleTposeAdjustment": "0x2A8",
+      "LeftElbowRangeMax": "0x6C8",
+      "LeftElbowRangeMin": "0x6D4",
+      "LeftElbowSize": "0x888",
+      "LeftElbowTposeAdjustment": "0x2D8",
+      "LeftHipRangeMax": "0x6E0",
+      "LeftHipRangeMin": "0x6EC",
+      "LeftHipSize": "0x88C",
+      "LeftHipTposeAdjustment": "0x308",
+      "LeftKneeRangeMax": "0x6F8",
+      "LeftKneeRangeMin": "0x704",
+      "LeftKneeSize": "0x890",
+      "LeftKneeTposeAdjustment": "0x338",
+      "LeftShoulderRangeMax": "0x710",
+      "LeftShoulderRangeMin": "0x71C",
+      "LeftShoulderSize": "0x894",
+      "LeftShoulderTposeAdjustment": "0x368",
+      "LeftToeBaseRangeMax": "0x728",
+      "LeftToeBaseRangeMin": "0x734",
+      "LeftToeBaseSize": "0x898",
+      "LeftToeBaseTposeAdjustment": "0x398",
+      "LeftWristRangeMax": "0x740",
+      "LeftWristRangeMin": "0x74C",
+      "LeftWristSize": "0x89C",
+      "LeftWristTposeAdjustment": "0x3C8",
+      "NeckRangeMax": "0x758",
+      "NeckRangeMin": "0x764",
+      "NeckSize": "0x8A0",
+      "NeckTposeAdjustment": "0x3F8",
+      "OriginOffset": "0x428",
+      "RightAnkleRangeMax": "0x770",
+      "RightAnkleRangeMin": "0x77C",
+      "RightAnkleSize": "0x8A4",
+      "RightAnkleTposeAdjustment": "0x458",
+      "RightClavicleRangeMax": "0x788",
+      "RightClavicleRangeMin": "0x794",
+      "RightClavicleSize": "0x8A8",
+      "RightClavicleTposeAdjustment": "0x488",
+      "RightElbowRangeMax": "0x7A0",
+      "RightElbowRangeMin": "0x7AC",
+      "RightElbowSize": "0x8AC",
+      "RightElbowTposeAdjustment": "0x4B8",
+      "RightHipRangeMax": "0x7B8",
+      "RightHipRangeMin": "0x7C4",
+      "RightHipSize": "0x8B0",
+      "RightHipTposeAdjustment": "0x4E8",
+      "RightKneeRangeMax": "0x7D0",
+      "RightKneeRangeMin": "0x7DC",
+      "RightKneeSize": "0x8B4",
+      "RightKneeTposeAdjustment": "0x518",
+      "RightShoulderRangeMax": "0x7E8",
+      "RightShoulderRangeMin": "0x7F4",
+      "RightShoulderSize": "0x8B8",
+      "RightShoulderTposeAdjustment": "0x548",
+      "RightToeBaseRangeMax": "0x800",
+      "RightToeBaseRangeMin": "0x80C",
+      "RightToeBaseSize": "0x8BC",
+      "RightToeBaseTposeAdjustment": "0x578",
+      "RightWristRangeMax": "0x818",
+      "RightWristRangeMin": "0x824",
+      "RightWristSize": "0x8C0",
+      "RightWristTposeAdjustment": "0x5A8",
+      "RootRangeMax": "0x830",
+      "RootRangeMin": "0x83C",
+      "RootSize": "0x8C4",
+      "RootTposeAdjustment": "0x5D8",
+      "SpineRangeMax": "0x848",
+      "SpineRangeMin": "0x854",
+      "SpineSize": "0x8C8",
+      "SpineTposeAdjustment": "0x608",
+      "WaistRangeMax": "0x860",
+      "WaistRangeMin": "0x86C",
+      "WaistSize": "0x8CC",
+      "WaistTposeAdjustment": "0x638"
+    },
+    "IKControl": {
+      "Enabled": "0x150",
+      "EndEffectorOffset": "0xE0",
+      "Offset": "0x110",
+      "Priority": "0x140",
+      "SmoothTime": "0x144",
+      "Weight": "0x14C"
+    },
+    "ImageButton": {
+      "ContentImageSize": "0xA9C",
+      "Image": "0x9C0",
+      "ImageRectSize": "0xAAC",
+      "ImageTransparency": "0xAB4",
+      "SliceScale": "0xAC0"
+    },
+    "ImageHandleAdornment": {
+      "Size": "0x1C0"
+    },
+    "ImageLabel": {
+      "ContentImageSize": "0x7BC",
+      "Image": "0x740",
+      "ImageRectOffset": "0x7C4"
+    },
+    "IncrementalPatchBuilder": {
+      "AddPathsToBundle": "0xB0"
+    },
+    "InputAction": {
+      "Enabled": "0xF4"
+    },
+    "InputBinding": {
+      "ClampMagnitudeToOne": "0x168",
+      "Deadzone": "0x11C",
+      "PointerIndex": "0x140",
+      "PressedThreshold": "0x144",
+      "ReleasedThresholdStorage": "0x14C",
+      "ResponseCurve": "0x150",
+      "Scale": "0x158",
+      "Vector2Scale": "0x124",
+      "Vector3Scale": "0x110"
+    },
+    "InputContext": {
+      "Priority": "0xA0"
+    },
+    "InputObject": {
+      "Delta": "0xA0"
+    },
+    "InsertService": {
+      "AllowInsertFreeModels": "0xA8"
+    },
+    "IntConstrainedValue": {
+      "MaxValue": "0xA0",
+      "MinValue": "0xA8",
+      "value": "0xB0"
+    },
+    "IntValue": {
+      "Value": "0xA0"
+    },
+    "InternalSyncItem": {
+      "AutoSync": "0xC8"
+    },
+    "JointInstance": {
+      "Enabled": "0xA0"
+    },
+    "KeyframeSequence": {
+      "AuthoredHipHeight": "0xC8"
+    },
+    "LayerCollector": {
+      "Enabled": "0x260",
+      "TabKeyboardNavigation": "0x262"
+    },
+    "Light": {
+      "Brightness": "0xB4",
+      "Color": "0xA8",
+      "Enabled": "0xB8",
+      "Shadows": "0xB9"
+    },
+    "Lighting": {
+      "Ambient": "0xB8",
+      "AmbientOcclusionIntensity": "0x100",
+      "Brightness": "0x104",
+      "ColorShift_Bottom": "0xC4",
+      "ColorShift_Top": "0xD0",
+      "EnvironmentDiffuseScale": "0x108",
+      "EnvironmentSpecularScale": "0x10C",
+      "ExposureCompensation": "0x110",
+      "FogColor": "0xDC",
+      "FogEnd": "0x118",
+      "FogStart": "0x11C",
+      "GeographicLatitude": "0x120",
+      "GlobalShadows": "0x134",
+      "OutdoorAmbient": "0xE8",
+      "Outlines": "0x135",
+      "PrioritizeLightingQuality": "0x136",
+      "ShadowColor": "0xF4",
+      "ShadowSoftness": "0x12C"
+    },
+    "LineForce": {
+      "MaxForce": "0x15C",
+      "ReactionForceEnabled": "0x162"
+    },
+    "LineHandleAdornment": {
+      "Length": "0x190",
+      "Thickness": "0x194"
+    },
+    "LocalizationService": {
+      "IsImageCaptureEnabled": "0x120",
+      "ShouldUseCloudTable": "0x121"
+    },
+    "LocalizationTable": {
+      "SourceLocaleId": "0xA0"
+    },
+    "LodDataEntity": {
+      "EntityLodEnabled": "0x148",
+      "EntityModelSize": "0x120",
+      "EntityPosition": "0xF0",
+      "EntityScale": "0x12C",
+      "EntityVisible": "0x149",
+      "IsSlimEnabled": "0x14A",
+      "NormalizationScale": "0x138"
+    },
+    "LuaSourceContainer": {
+      "CachedRemoteSource": "0xA0"
+    },
+    "MakeupDescription": {
+      "AssetId": "0xA8",
+      "Order": "0xB4"
+    },
+    "MaterialService": {
+      "AsphaltName": "0xB0",
+      "BasaltName": "0xD0",
+      "CardboardName": "0x110",
+      "CarpetName": "0x130",
+      "CeramicTilesName": "0x150",
+      "ClayRoofTilesName": "0x170",
+      "ConcreteName": "0x1B0",
+      "CorrodedMetalName": "0x1D0",
+      "CrackedLavaName": "0x1F0",
+      "DiamondPlateName": "0x210",
+      "FoilName": "0x250",
+      "GraniteName": "0x290",
+      "GrassName": "0x2B0",
+      "GroundName": "0x2D0",
+      "IceName": "0x2F0",
+      "LeafyGrassName": "0x310",
+      "LeatherName": "0x330",
+      "LimestoneName": "0x350",
+      "MarbleName": "0x370",
+      "MetalName": "0x390",
+      "MudName": "0x3B0",
+      "PavementName": "0x3D0",
+      "PebbleName": "0x3F0",
+      "PlasterName": "0x410",
+      "PlasticName": "0x430",
+      "RockName": "0x450",
+      "RoofShinglesName": "0x470",
+      "RubberName": "0x490",
+      "SaltName": "0x4B0",
+      "SandName": "0x4D0",
+      "SandstoneName": "0x4F0",
+      "SlateName": "0x510",
+      "SmoothPlasticName": "0x530",
+      "SnowName": "0x550",
+      "Use2022Materials": "0x5B8",
+      "WoodName": "0x570",
+      "WoodPlanksName": "0x590"
+    },
+    "MaterialVariant": {
+      "AvgMetalness": "0x1EC",
+      "AvgRoughness": "0x1F0",
+      "ColorMapContent": "0xA0",
+      "CustomPhysicalProperties": "0x1C0",
+      "EmissiveMaskContent": "0xD0",
+      "EmissiveStrength": "0x1F8",
+      "EmissiveTint": "0x1DC",
+      "MetalnessMapContent": "0x100",
+      "RoughnessMapContent": "0x160",
+      "StudsPerTile": "0x200"
+    },
+    "MeshGeometry": {
+      "ChildAabbMax": "0x70",
+      "ChildAabbMin": "0x60",
+      "ChildMargin": "0x10",
+      "ChildStride": "0x80",
+      "ChildrenBegin": "0x30",
+      "ChildrenEnd": "0x38",
+      "Compound": "0x0",
+      "MeshData": "0x20",
+      "Scale": "0x28",
+      "Size": "0x8"
+    },
+    "MeshPart": {
+      "DoubleSided": "0x37C",
+      "HasJointOffset": "0x37D",
+      "HasSkinnedMesh": "0x37E",
+      "MeshId": "0x310",
+      "TextureID": "0x340",
+      "VertexCount": "0x378"
+    },
+    "Message": {
+      "Text": "0xA0"
+    },
+    "Model": {
+      "ModelMeshCFrame": "0x100",
+      "ModelMeshData": "0xE0",
+      "ModelMeshSize": "0x130",
+      "ScaleFactor": "0x144",
+      "SlimHash": "0xE8",
+      "WorldPivotData": "0xF8"
+    },
+    "ModuleScript": {
+      "LinkedSource": "0xF0",
+      "Source": "0x118"
+    },
+    "Motor6D": {
+      "EnableSkinning": "0x198"
+    },
+    "Mouse": {
+      "Icon": "0xB0"
+    },
+    "NavigationGenerator": {
+      "Radius": "0xCC"
+    },
+    "NavigationLink": {
+      "Bidirectional": "0xF8"
+    },
+    "NavigationMeshConfiguration": {
+      "AgentMaxSlopeAngle": "0xBC",
+      "AgentMaxStepHeight": "0xC0"
+    },
+    "NavigationPathFollower": {
+      "AutoGenerateNavigation": "0x9C"
+    },
+    "NoCollisionConstraint": {
+      "Enabled": "0xC0"
+    },
+    "Noise": {
+      "Seed": "0x9C"
+    },
+    "NumberPose": {
+      "Value": "0xB8"
+    },
+    "NumberValue": {
+      "Value": "0xA0"
+    },
+    "ObjectValue": {
+      "Value": "0xA0"
+    },
+    "PackageLink": {
+      "AutoUpdate": "0x124",
+      "CanAutoUpdate": "0x125",
+      "HasNewVersion": "0x126",
+      "ModifiedState": "0x120",
+      "PackageContentSerialize": "0xA0",
+      "PackageGuid": "0x110"
+    },
+    "Packages": {
+      "IsDehydrated": "0xB0",
+      "ShellPackagesCount": "0xA8",
+      "SkippedInstancesCount": "0xAC"
+    },
+    "Pages": {
+      "IsFinished": "0x98"
+    },
+    "ParabolaAdornment": {
+      "A": "0xE8",
+      "B": "0xEC",
+      "C": "0xF0",
+      "Range": "0xF4",
+      "Thickness": "0xF8"
+    },
+    "PartOperation": {
+      "SmoothingAngle": "0x3B4"
+    },
+    "ParticleEmitter": {
+      "Acceleration": "0x4E8",
+      "AlphaErosion": "0xA0",
+      "Brightness": "0x544",
+      "Color": "0x420",
+      "DetailEnabled": "0x590",
+      "DetailRotSpeed": "0x4F4",
+      "DetailRotation": "0x4FC",
+      "Drag": "0x548",
+      "Enabled": "0x591",
+      "FlipbookBlendFrames": "0x592",
+      "FlipbookFramerate": "0x504",
+      "FlipbookSizeX": "0x558",
+      "FlipbookSizeY": "0x55C",
+      "FlipbookStartRandom": "0x593",
+      "Lifetime": "0x50C",
+      "LightEmission": "0x560",
+      "LightInfluence": "0x564",
+      "LocalTransparencyModifier": "0x568",
+      "LockedToPart": "0x594",
+      "Rate": "0x570",
+      "RotSpeed": "0x514",
+      "Rotation": "0x51C",
+      "ShapePartial": "0x57C",
+      "Speed": "0x524",
+      "SpreadAngle": "0x52C",
+      "Squash": "0x2A0",
+      "TimeScale": "0x584",
+      "Transparency": "0x2E0",
+      "VelocityInheritance": "0x588",
+      "WarpEnabled": "0x595",
+      "WarpRotSpeed": "0x534",
+      "WarpRotation": "0x53C",
+      "WindAffectsDrag": "0x596",
+      "ZOffset": "0x58C"
+    },
+    "ParticleEmitter2D": {
+      "Acceleration": "0x508",
+      "Blend": "0x568",
+      "Brightness": "0x56C",
+      "DetailEnabled": "0x5A0",
+      "DetailRotSpeed": "0x510",
+      "DetailRotation": "0x518",
+      "Drag": "0x570",
+      "EmissionAngle": "0x574",
+      "EmissionOffset": "0x520",
+      "EmissionSpread": "0x528",
+      "Enabled": "0x5A1",
+      "FlipbookBlendFrames": "0x5A2",
+      "FlipbookFramerate": "0x530",
+      "FlipbookSizeX": "0x584",
+      "FlipbookSizeY": "0x588",
+      "FlipbookStartRandom": "0x5A3",
+      "Lifetime": "0x538",
+      "LightInfluence": "0x58C",
+      "LockedToParent": "0x5A4",
+      "Rate": "0x590",
+      "RotSpeed": "0x540",
+      "Rotation": "0x548",
+      "Speed": "0x550",
+      "SpreadAngle": "0x594",
+      "TimeScale": "0x598",
+      "WarpEnabled": "0x5A5",
+      "WarpRotSpeed": "0x558",
+      "WarpRotation": "0x560",
+      "ZIndex": "0x59C"
+    },
+    "Path2D": {
+      "SelectedControlPoint": "0xD4",
+      "Thickness": "0xD8",
+      "Transparency": "0xDC",
+      "ZIndex": "0xE0"
+    },
+    "PathfindingLink": {
+      "IsBidirectional": "0xE0",
+      "Label": "0xA0"
+    },
+    "PathfindingModifier": {
+      "Label": "0xA0",
+      "PassThrough": "0xC0"
+    },
+    "PhysicsActivitySensor": {
+      "Active": "0x250"
+    },
+    "Player": {
+      "AccountAge": "0x394",
+      "AppearanceDidLoad": "0x3FC",
+      "AutoJumpEnabled": "0x3FD",
+      "BanningEnabled": "0x13C",
+      "CameraFieldOfView": "0x39C",
+      "CameraFrustumRequested": "0x3FE",
+      "CameraMaxZoomDistance": "0x3A0",
+      "CameraMinZoomDistance": "0x3A4",
+      "CameraViewportSize": "0x38C",
+      "CanLoadCharacterAppearance": "0x3FF",
+      "Character": "0x2D0",
+      "CharacterAppearanceId": "0x338",
+      "CharacterAutoLoads": "0x13D",
+      "ChararacterRegionId": "0x380",
+      "CloudEditCameraCoordinateFrame": "0x350",
+      "CloudEditPlayerActive": "0x400",
+      "DataComplexityLimit": "0x3B0",
+      "DataReady": "0x401",
+      "DevEnableMouseLock": "0x402",
+      "FollowUserId": "0x340",
+      "GameplayPaused": "0x403",
+      "HasRobloxSubscription": "0x404",
+      "HasVerifiedBadge": "0x405",
+      "HealthDisplayDistance": "0x3D0",
+      "InputLatency": "0x3D4",
+      "InternalCharacterAppearanceLoaded": "0x406",
+      "InternalSpawnEffectPlayed": "0x407",
+      "LocalPlayer": "0x118",
+      "MaxPlayers": "0x130",
+      "MaximumSimulationRadius": "0x3D8",
+      "NameDisplayDistance": "0x3E0",
+      "NeedRegionalFallback": "0x408",
+      "Neutral": "0x409",
+      "PreferredPlayers": "0x134",
+      "RawJoinData": "0x1A0",
+      "RespawnTime": "0x138",
+      "SimulationRadius": "0x3E8",
+      "Team": "0x310",
+      "TeamColor": "0x3EC",
+      "Teleported": "0x40A",
+      "TeleportedIn": "0x40B",
+      "UseStrafingAnimations": "0x13E",
+      "User": "0xA0",
+      "UserId": "0xB8",
+      "VREnabled": "0x40D",
+      "VoiceChatVolume": "0x3F8"
+    },
+    "PlayerEmulatorService": {
+      "PlayerEmulationEnabled": "0x115",
+      "PrerollAdEnabled": "0x116",
+      "PseudolocalizationEnabled": "0x117",
+      "TextElongationFactor": "0x110"
+    },
+    "PlayerListConfiguration": {
+      "Open": "0xA0"
+    },
+    "PlayerRole": {
+      "Priority": "0xC4"
+    },
+    "Players": {
+      "LocalPlayer": "0x118"
+    },
+    "PluginToolbarButton": {
+      "Enabled": "0x111"
+    },
+    "PointLight": {
+      "Range": "0xC0"
+    },
+    "Pose": {
+      "CFrame": "0xB8"
+    },
+    "PoseBase": {
+      "Weight": "0xA8"
+    },
+    "PostEffect": {
+      "Enabled": "0x98"
+    },
+    "Primitive": {
+      "Position": "0xD4",
+      "Rotation": "0xB0",
+      "Size": "0x1C4"
+    },
+    "ProceduralModel": {
+      "Dirty": "0x37C",
+      "Size": "0x370"
+    },
+    "ProximityPrompt": {
+      "AutoLocalize": "0x13C",
+      "ClickablePrompt": "0x13D",
+      "Enabled": "0x13E",
+      "HoldDuration": "0x128",
+      "MaxActivationDistance": "0x130",
+      "MaxIndicatorDistance": "0x134",
+      "RequiresLineOfSight": "0x13F",
+      "UIOffset": "0x118"
+    },
+    "ProximityPromptService": {
+      "Enabled": "0xD0",
+      "MaxIndicatorsVisible": "0xC8",
+      "MaxPromptsVisible": "0xCC"
+    },
+    "PyramidHandleAdornment": {
+      "DoubleSided": "0x1A0",
+      "Height": "0x190",
+      "Sides": "0x198",
+      "Size": "0x19C"
+    },
+    "QWidgetPluginGui": {
+      "CloseButtonEnabled": "0x638"
+    },
+    "QueueMessage": {
+      "IsFinalDelivery": "0xE0",
+      "PublishedAt": "0xD8"
+    },
+    "RTAnimationTracker": {
+      "Active": "0x124",
+      "EnableFallbackAudioInput": "0x125"
+    },
+    "RealtimeMedia": {
+      "AudioInputActive": "0x300",
+      "ForwardInput": "0x301"
+    },
+    "RenderingTest": {
+      "Description": "0xA0",
+      "PerfTest": "0x124",
+      "ShouldSkip": "0x125",
+      "Ticket": "0xC0",
+      "Timeout": "0x120"
+    },
+    "ReverbSoundEffect": {
+      "DecayTime": "0xE0",
+      "Density": "0xE4",
+      "Diffusion": "0xE8",
+      "DryLevel": "0xEC",
+      "WetLevel": "0xF0"
+    },
+    "RigidConstraint": {
+      "EnableSkinning": "0x150"
+    },
+    "RocketPropulsion": {
+      "Active": "0x2B8",
+      "CartoonFactor": "0x298",
+      "MaxSpeed": "0x29C",
+      "MaxThrust": "0x2A0",
+      "MaxTorque": "0x280",
+      "TargetOffset": "0x28C",
+      "TargetRadius": "0x2A4",
+      "ThrustD": "0x2A8",
+      "ThrustP": "0x2AC",
+      "TurnD": "0x2B0",
+      "TurnP": "0x2B4"
+    },
+    "RodConstraint": {
+      "LimitAngle0": "0x15C",
+      "LimitAngle1": "0x160",
+      "LimitsEnabled": "0x168"
+    },
+    "RolloutValidation": {
+      "AdditionalFluffOne": "0x1D0",
+      "AdditionalFluffThree": "0x1D4",
+      "AdditionalFluffTwo": "0x390",
+      "CreationVersion": "0x1D8",
+      "FirstSharedExpectedValue": "0xD8",
+      "FirstSharedString": "0x1B8",
+      "GenerationStrategy": "0x1DC",
+      "SecondBinaryExpectedValue": "0xF8",
+      "SecondBinaryString": "0x118",
+      "SecondSharedExpectedValue": "0x138",
+      "SecondSharedString": "0x1C0",
+      "ThirdBinaryExpectedValue": "0x158",
+      "ThirdBinaryString": "0x178",
+      "ThirdSharedExpectedValue": "0x198",
+      "ThirdSharedString": "0x1C8"
+    },
+    "RopeConstraint": {
+      "Restitution": "0x15C",
+      "Thickness": "0x160",
+      "WinchResponsiveness": "0x168",
+      "WinchSpeed": "0x16C"
+    },
+    "SafetyService": {
+      "IsCaptureModeForReport": "0xA8"
+    },
+    "ScreenGui": {
+      "DisplayOrder": "0x508",
+      "IgnoresTitleBarReservation": "0x515",
+      "OnTopOfCoreBlur": "0x516"
+    },
+    "ScreenshotHud": {
+      "CameraButtonPosition": "0xC8",
+      "CloseButtonPosition": "0xD8",
+      "CloseWhenScreenshotTaken": "0xEC",
+      "ExperienceNameOverlayEnabled": "0xED",
+      "HideCoreGuiForCaptures": "0xEE",
+      "HidePlayerGuiForCaptures": "0xEF",
+      "UsernameOverlayEnabled": "0xF0",
+      "Visible": "0xF1"
+    },
+    "Script": {
+      "Source": "0x170"
+    },
+    "ScriptContext": {
+      "ScriptsDisabled": "0xB0"
+    },
+    "ScrollingFrame": {
+      "CanvasPosition": "0x73C",
+      "ScrollBarImageTransparency": "0x764",
+      "ScrollBarThickness": "0x768",
+      "ScrollRate": "0x76C",
+      "ScrollVelocity": "0x74C",
+      "SmoothScroll": "0x77D"
+    },
+    "Seat": {
+      "Disabled": "0x218"
+    },
+    "SelectionBox": {
+      "LineThickness": "0xFC",
+      "StudioSelectionBox": "0x104",
+      "SurfaceColor3": "0xF0",
+      "SurfaceTransparency": "0x100"
+    },
+    "SelectionPointLasso": {
+      "Point": "0xF0"
+    },
+    "SelectionSphere": {
+      "SurfaceColor3": "0xF0",
+      "SurfaceTransparency": "0xFC"
+    },
+    "SelfViewConfiguration": {
+      "Open": "0xA0"
+    },
+    "ServerScriptService": {
+      "LoadStringEnabled": "0xB0"
+    },
+    "SkateboardController": {
+      "Steer": "0x100",
+      "Throttle": "0x104"
+    },
+    "SkateboardPlatform": {
+      "Steer": "0x214",
+      "Throttle": "0x218"
+    },
+    "Skin": {
+      "SkinColor": "0xA8"
+    },
+    "Sky": {
+      "CelestialBodiesShown": "0x238",
+      "MoonAngularSize": "0x22C",
+      "MoonTextureId": "0xB0",
+      "SkyboxOrientation": "0x220",
+      "StarCount": "0x230",
+      "SunAngularSize": "0x234"
+    },
+    "SlidingBallConstraint": {
+      "LinearResponsiveness": "0x15C",
+      "LowerLimit": "0x160",
+      "MotorMaxAcceleration": "0x164",
+      "MotorMaxForce": "0x168",
+      "Restitution": "0x16C",
+      "ServoMaxForce": "0x170",
+      "Size": "0x174",
+      "SoftlockServoUponReachingTarget": "0x189",
+      "Speed": "0x178",
+      "UpperLimit": "0x180",
+      "Velocity": "0x184"
+    },
+    "SlimAnimationDataEntity": {
+      "Handle": "0xF8",
+      "NumBones": "0xFC",
+      "RootIndex": "0x100",
+      "SlimReplicationTimestampSec": "0xF0"
+    },
+    "Smoke": {
+      "Color": "0xA0",
+      "Enabled": "0xC0",
+      "LocalTransparencyModifier": "0xAC",
+      "Opacity": "0xB4",
+      "RiseVelocity": "0xB8",
+      "Size": "0xBC",
+      "TimeScale": "0xB0"
+    },
+    "SmoothGrid": {
+      "ChunkMapHead": "0x30",
+      "ChunkMapSize": "0x38",
+      "NodeKey": "0x10",
+      "NodeMip0Data": "0x28",
+      "NodeMip0Dim": "0x30",
+      "NodeMip0Index": "0x20",
+      "NodeMip0SubCount": "0x34"
+    },
+    "Sound": {
+      "AcousticSimulationEnabled": "0x114",
+      "LoopRegion": "0xE8",
+      "Looped": "0x115",
+      "PlayOnRemove": "0x116",
+      "PlaybackRegion": "0xF0",
+      "PlaybackRegionsEnabled": "0x117",
+      "SoundId": "0xB0",
+      "TimePositionReplicator": "0xE0",
+      "Volume": "0x110"
+    },
+    "SoundEffect": {
+      "Enabled": "0xA4",
+      "Priority": "0xA0"
+    },
+    "SoundService": {
+      "AcousticSimulationEnabled": "0x160",
+      "DiffractionEnabled": "0x161",
+      "DistanceFactor": "0x14C",
+      "DopplerScale": "0x150",
+      "IsNewExpForAudioApiByDefault": "0x162",
+      "ListenerCFrame": "0x108",
+      "OcclusionEnabled": "0x163",
+      "RespectFilteringEnabled": "0x164",
+      "ReverbEnabled": "0x165",
+      "RolloffScale": "0x158"
+    },
+    "Sparkles": {
+      "Enabled": "0xB4",
+      "SparkleColor": "0xA0",
+      "TimeScale": "0xB0"
+    },
+    "SpawnLocation": {
+      "AllowTeamChangeOnTouch": "0x1D8",
+      "Duration": "0x1D0",
+      "Neutral": "0x1DA"
+    },
+    "SphereHandleAdornment": {
+      "DoubleSided": "0x198",
+      "Radius": "0x190"
+    },
+    "SpotLight": {
+      "Angle": "0xC0",
+      "Range": "0xC8"
+    },
+    "SpringConstraint": {
+      "Coils": "0x158",
+      "Damping": "0x15C",
+      "FreeLength": "0x160",
+      "MaxForce": "0x164",
+      "MaxLength": "0x168",
+      "MinLength": "0x16C",
+      "Radius": "0x170",
+      "Stiffness": "0x174",
+      "Thickness": "0x178"
+    },
+    "StarterGear": {
+      "Loaded": "0x98"
+    },
+    "StarterGui": {
+      "ProcessUserInput": "0x184",
+      "ResetPlayerGuiOnSpawn": "0x185"
+    },
+    "StarterPlayer": {
+      "AllowCustomAnimations": "0x118",
+      "AutoJumpEnabled": "0x119",
+      "CameraMaxZoomDistance": "0xC4",
+      "CharacterBreakJointsOnDeath": "0x11A",
+      "CharacterJumpHeight": "0xD0",
+      "CharacterMaxSlopeAngle": "0xD8",
+      "CharacterUseJumpPower": "0x11B",
+      "CharacterWalkSpeed": "0xDC",
+      "ClassicDeath": "0x11C",
+      "CreateDefaultPlayerModule": "0x11D",
+      "EnableMouseLockOption": "0x11E",
+      "HealthDisplayDistance": "0x100",
+      "LoadCharacterAppearance": "0x11F",
+      "NameDisplayDistance": "0x10C",
+      "PlayerModuleStatus": "0x110",
+      "UserEmotesEnabled": "0x120"
+    },
+    "StringValue": {
+      "Value": "0xA0"
+    },
+    "StudioData": {
+      "EnableScriptCollabByDefaultOnLoad": "0xB0"
+    },
+    "StyleDerive": {
+      "Priority": "0xB4"
+    },
+    "StyleQuery": {
+      "IsActive": "0x98"
+    },
+    "StyleRule": {
+      "Priority": "0x15C"
+    },
+    "SunRaysEffect": {
+      "Intensity": "0xA0",
+      "Spread": "0xA4"
+    },
+    "SurfaceAppearance": {
+      "Color": "0x1C0",
+      "ColorMapContent": "0xA0",
+      "EmissiveMaskContent": "0xD0",
+      "EmissiveStrength": "0x1DC",
+      "EmissiveTint": "0x1CC",
+      "MetalnessMapContent": "0x100",
+      "RoughnessMapContent": "0x160",
+      "SurfaceSlot": "0x1E4"
+    },
+    "SurfaceGui": {
+      "AlwaysOnTop": "0x634",
+      "Brightness": "0x610",
+      "CanvasSize": "0x608",
+      "ClipsDescendants": "0x635",
+      "HorizontalCurvature": "0x614",
+      "LightInfluence": "0x618",
+      "MaxDistance": "0x61C",
+      "PixelsPerStud": "0x620",
+      "ZOffset": "0x630"
+    },
+    "SurfaceGuiBase": {
+      "Active": "0x51C"
+    },
+    "SurfaceLight": {
+      "Angle": "0xC0",
+      "Range": "0xC8"
+    },
+    "SwimController": {
+      "AccelerationTime": "0xC8",
+      "PitchMaxTorque": "0xCC",
+      "PitchSpeedFactor": "0xD0",
+      "RollMaxTorque": "0xD4",
+      "RollSpeedFactor": "0xD8"
+    },
+    "Team": {
+      "ChildOrder": "0x98",
+      "Score": "0x9C",
+      "TeamColor": "0xA0"
+    },
+    "TeleportOptions": {
+      "ForcePublicServer": "0x118",
+      "ShouldReserveServer": "0x119"
+    },
+    "TeleportService": {
+      "CustomizedTeleportUI": "0xB0"
+    },
+    "Terrain": {
+      "Decoration": "0x230",
+      "ExpandedTerrainResolved": "0x231",
+      "GrassLength": "0x218",
+      "SmoothGrid": "0x278",
+      "SmoothVoxelsUpgraded": "0x232",
+      "WaterReflectance": "0x220",
+      "WaterTransparency": "0x224",
+      "WaterWaveSize": "0x228",
+      "WaterWaveSpeed": "0x22C"
+    },
+    "TerrainDetail": {
+      "ColorMapContent": "0xA0",
+      "EmissiveMaskContent": "0xD0",
+      "EmissiveStrength": "0x1CC",
+      "EmissiveTint": "0x1C0",
+      "MetalnessMapContent": "0x100",
+      "RoughnessMapContent": "0x160",
+      "StudsPerTile": "0x1D8"
+    },
+    "TestFailure": {
+      "Line": "0xB8"
+    },
+    "TestResult": {
+      "FailedChecks": "0x100",
+      "PassedChecks": "0x104"
+    },
+    "TestRunResult": {
+      "Cancelled": "0x80",
+      "Duration": "0x78",
+      "Failed": "0x84",
+      "Passed": "0x88",
+      "Skipped": "0x8C",
+      "TimedOut": "0x94",
+      "Total": "0x98"
+    },
+    "TestService": {
+      "AutoRuns": "0xF8",
+      "ErrorCount": "0xE8",
+      "ExecuteWithStudioRun": "0xF9",
+      "IsPhysicsEnvironmentalThrottled": "0xFA",
+      "IsSleepAllowed": "0xFB",
+      "NumberOfPlayers": "0xEC",
+      "SimulateSecondsLag": "0xD8",
+      "TestCount": "0xF0",
+      "Timeout": "0xE0"
+    },
+    "TestSuite": {
+      "TimeoutSec": "0x78"
+    },
+    "TextBox": {
+      "Confidential": "0xB59",
+      "ContentText": "0xA30",
+      "HasFocus": "0xB5A",
+      "LineHeight": "0xB28",
+      "LocalizationMatchIdentifier": "0xA50",
+      "LocalizedPlaceholderText": "0xA90",
+      "ManualFocusRelease": "0xB5B",
+      "MaxVisibleGraphemes": "0xB2C",
+      "MultiLine": "0xB5C",
+      "OpenTypeFeatures": "0xAF8",
+      "OverlayNativeInput": "0xB5D",
+      "ShouldEmitReturnEvents": "0xB5F",
+      "ShouldEmitTabEvents": "0xB60",
+      "ShouldEmitUpAndDownArrowEvents": "0xB61"
+    },
+    "TextButton": {
+      "ContentText": "0xCB8",
+      "LineHeight": "0xD80",
+      "LocalizationMatchIdentifier": "0xCD8",
+      "MaxVisibleGraphemes": "0xD84",
+      "TextTransparency": "0xD94",
+      "TextWrapped": "0xDA8"
+    },
+    "TextChannelWindow": {
+      "IsRendering": "0x678",
+      "ShowAvatars": "0x679"
+    },
+    "TextChatMessage": {
+      "ForModeration": "0x2B4",
+      "IsHiddenMessage": "0x2B5",
+      "IsHistorical": "0x2B6",
+      "Timestamp": "0x2A0",
+      "Verified": "0x2B7",
+      "WasRewritten": "0x2B8"
+    },
+    "TextChatService": {
+      "ChatTranslationEnabled": "0x1E8",
+      "ChatTranslationFTUXShown": "0x1E9",
+      "ChatTranslationToggleEnabled": "0x1EA",
+      "CreateDefaultCommands": "0x1EB",
+      "CreateDefaultTextChannels": "0x1EC",
+      "HasSeenDeprecationDialog": "0x1ED",
+      "IsLegacyChatDisabled": "0x1EE"
+    },
+    "TextGenerator": {
+      "Seed": "0xB8",
+      "Temperature": "0xBC",
+      "TopP": "0xC0"
+    },
+    "TextLabel": {
+      "ContentText": "0xA38",
+      "LocalizationMatchIdentifier": "0xA58",
+      "OpenTypeFeatures": "0xAE0",
+      "RichText": "0xB25",
+      "Text": "0xA38",
+      "TextWrapped": "0xB28"
+    },
+    "TextSource": {
+      "CanSend": "0xE0",
+      "UserId": "0xD8"
+    },
+    "Texture": {
+      "OffsetStudsU": "0x2D8",
+      "OffsetStudsV": "0x2DC",
+      "StudsPerTileU": "0x2E0",
+      "StudsPerTileV": "0x2E4"
+    },
+    "ThirdPartyUserService": {
+      "HasActiveUser": "0xB0"
+    },
+    "Tool": {
+      "CanBeDropped": "0x4B0",
+      "Enabled": "0x4B1",
+      "Grip": "0x480",
+      "ManualActivationOnly": "0x4B2",
+      "RequiresHandle": "0x4B3",
+      "ToolTip": "0x460"
+    },
+    "Torque": {
+      "Torque": "0x158"
+    },
+    "TorsionSpringConstraint": {
+      "Damping": "0x15C",
+      "MaxAngle": "0x160",
+      "Radius": "0x168",
+      "Restitution": "0x16C"
+    },
+    "Trail": {
+      "Brightness": "0x1A8",
+      "Color": "0x120",
+      "Enabled": "0x1CC",
+      "FaceCamera": "0x1CD",
+      "Lifetime": "0x1AC",
+      "LightEmission": "0x1B0",
+      "LightInfluence": "0x1B4",
+      "LocalTransparencyModifier": "0x1B8",
+      "MaxLength": "0x1BC",
+      "MinLength": "0x1C0",
+      "TextureLength": "0x1C4",
+      "Transparency": "0xA0"
+    },
+    "TremoloSoundEffect": {
+      "Depth": "0xE0",
+      "Duty": "0xE4",
+      "Frequency": "0xE8"
+    },
+    "TriangleMeshPart": {
+      "CollisionFidelity": "0x239",
+      "InertiaMigrated": "0x240",
+      "PCDRequestId": "0x238",
+      "UnscaledVolume": "0x23C"
+    },
+    "UIDragDetector": {
+      "DragAxis": "0x190",
+      "DragRotation": "0x1A0",
+      "DragUDim2": "0x150",
+      "Enabled": "0x1C0",
+      "MaxDragAngle": "0x1AC",
+      "MaxDragTranslation": "0x160",
+      "MinDragAngle": "0x1B0",
+      "MinDragTranslation": "0x170",
+      "Selectable": "0x1C1",
+      "SelectionModeDragSpeed": "0x180",
+      "SelectionModeRotateSpeed": "0x1B8"
+    },
+    "UIGradient": {
+      "Enabled": "0x140",
+      "Offset": "0x128",
+      "Rotation": "0x130",
+      "Scale": "0x134"
+    },
+    "UIPadding": {
+      "PaddingLeft": "0xB8",
+      "PaddingRight": "0xC0",
+      "PaddingTop": "0xC8"
+    },
+    "UIPageLayout": {
+      "TouchInputEnabled": "0x168"
+    },
+    "UIShadow": {
+      "BlurRadius": "0xDC",
+      "Enabled": "0xF0",
+      "Inset": "0xF1",
+      "ShowBehindParent": "0xF2",
+      "Spread": "0xC0",
+      "Transparency": "0xE8",
+      "ZIndex": "0xEC"
+    },
+    "UIStroke": {
+      "BorderOffset": "0xC4",
+      "Enabled": "0xE8",
+      "Thickness": "0xDC",
+      "Transparency": "0xE0",
+      "ZIndex": "0xE4"
+    },
+    "UITableLayout": {
+      "FillEmptySpaceColumns": "0x15C"
+    },
+    "UniversalConstraint": {
+      "Radius": "0x15C",
+      "Restitution": "0x160"
+    },
+    "UserInputService": {
+      "BottomBarSize": "0xB0",
+      "LegacyInputEventsEnabled": "0xD8",
+      "NavBarSize": "0xB8",
+      "RightBarSize": "0xC0",
+      "StatusBarSize": "0xC8",
+      "TouchScreenEnabled": "0xDB"
+    },
+    "VRService": {
+      "AvatarGestures": "0x11C",
+      "DidPointerHit": "0x11D",
+      "FadeOutViewOnCollision": "0x11E",
+      "PointerHitCFrame": "0xD0",
+      "QuestASWState": "0x11F",
+      "QuestDisplayRefreshRate": "0x114",
+      "VRDeviceAvailable": "0x120",
+      "VRDeviceName": "0xB0",
+      "VREnabled": "0x121",
+      "VRSessionActive": "0x122"
+    },
+    "Vector3Value": {
+      "Value": "0xA0"
+    },
+    "VectorForce": {
+      "ApplyAtCenterOfMass": "0x168",
+      "Force": "0x158"
+    },
+    "VehicleSeat": {
+      "Disabled": "0x21C",
+      "MaxSpeed": "0x208",
+      "SteerFloat": "0x20C",
+      "ThrottleFloat": "0x210",
+      "Torque": "0x214",
+      "TurnSpeed": "0x218"
+    },
+    "VersionControlService": {
+      "ScriptCollabEnabled": "0x100"
+    },
+    "VideoDisplay": {
+      "VideoColor3": "0x738",
+      "VideoTransparency": "0x75C"
+    },
+    "VideoFrame": {
+      "Looped": "0x6E0",
+      "RollOffMaxDistance": "0x6D0",
+      "RollOffMinDistance": "0x6D4",
+      "VideoContent": "0x668",
+      "Volume": "0x6DC"
+    },
+    "VideoPlayer": {
+      "AutoLoadInStudio": "0x188",
+      "AutoPlayInStudio": "0x189",
+      "IsPlaying": "0x18A",
+      "Looping": "0x18B",
+      "PlaybackSpeed": "0x180",
+      "PlayingReplicating": "0x18C",
+      "TimePosition": "0x170",
+      "VideoContent": "0x120",
+      "Volume": "0x184"
+    },
+    "ViewportFrame": {
+      "CameraCFrame": "0x678",
+      "CameraFieldOfView": "0x6D8",
+      "IsMirrored": "0x6E0"
+    },
+    "VoiceChatService": {
+      "EnableDefaultVoice": "0x1EC",
+      "UseNewAudioApi": "0x1ED",
+      "UseNewControlPaths": "0x1EE",
+      "UseNewJoinFlow": "0x1EF",
+      "UseStreamSwitching": "0x1F0",
+      "VoiceChatEnabledForPlaceOnRcc": "0x1F1",
+      "VoiceChatEnabledForUniverseOnRcc": "0x1F2"
+    },
+    "Weld": {
+      "EnableSkinning": "0x170"
+    },
+    "Wire": {
+      "SourceName": "0xA0",
+      "TargetName": "0xC0"
+    },
+    "WireframeHandleAdornment": {
+      "Scale": "0x190",
+      "Thickness": "0x19C"
+    },
+    "Workspace": {
+      "CollisionGroupTable": {
+        "offset": "0x488",
+        "via": "World"
+      },
+      "CurrentCamera": "0x4D0",
+      "DistributedGameTime": "0x4F0",
+      "FallenPartsDestroyHeight": {
+        "offset": "0x28C",
+        "via": "World"
+      },
+      "World": "0x430"
+    },
+    "WorldModel": {
+      "UseWorkspaceCollisionGroups": "0x498"
+    },
+    "WorldRoot": {
+      "AutoSimulate": "0x3C4",
+      "GravityDirection": "0x3A0",
+      "SimulationRate": "0x3BC",
+      "Wind": "0x3C0",
+      "WindDirection": "0x3AC"
+    },
+    "WrapLayer": {
+      "BindOffset": "0x398",
+      "Color": "0x3F8",
+      "Enabled": "0x434",
+      "MaxSize": "0x404",
+      "NonUniformScaleContent": "0x2A8",
+      "Offset": "0x410",
+      "Order": "0x424",
+      "Puffiness": "0x428",
+      "ReferenceMeshContent": "0x2D8",
+      "ReferenceOrigin": "0x3C8",
+      "RotateUniformScaleContent": "0x308",
+      "ShrinkFactor": "0x42C",
+      "TargetShaping": "0x430",
+      "UniformScaleContent": "0x368"
+    },
+    "WrapTarget": {
+      "Color": "0x2A8",
+      "Stiffness": "0x2B8"
+    },
+    "WrapTextureTransfer": {
+      "UVMaxBound": "0xC8",
+      "UVMinBound": "0xD0"
+    }
+  },
+  "verifiedLive": "2026-12-29 \u2014 Verified live against rbxkit harness place on version-dad5a61e875c45b3. Carried over M1-M4 custom/Via offsets (BasePart Color/Primitive/CFrame/Rotation/Position/Anchored/CanCollide/Size/Material, Humanoid.Health=0x184, Player.Character=0x2D0, Player.Team=0x310, Player.UserId=0xB8 [overwrites dump 0xA0], Players.LocalPlayer=0x118, Camera CFrame/CameraType/FieldOfView, Workspace World=0x430/DistributedGameTime=0x4F0/FallenPartsDestroyHeight=World+0x28C, Value*.Value=0xA0, TextLabel.Text=0xA38). Added M5 offsets: Team.TeamColor=0xA0, Player.TeamColor=0x3EC, BillboardGui.Size=0x528, BasePart.CollisionGroupId=prim+0x1BD, Workspace.CollisionGroupTable=World+0x488 (Names=0x0 stride 0x20, Masks=0x400 stride 0x4), TriangleMeshPart.CollisionFidelity=0x239, MeshPart.MeshId=0x310, MeshPart.TextureID=0x340, BasePart.Geometry=prim+0x210 + MeshGeometry convex hull offsets, Terrain.SmoothGrid=0x278 + SmoothGrid MIP-0 voxel chunk offsets."
+}

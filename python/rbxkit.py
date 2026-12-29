@@ -171,6 +171,8 @@ class RbxClient:
         max_parts: int = 2000,
         exclude: list[str] | None = None,
         only_collidable: bool = False,
+        collider_group: int | None = None,
+        include_hulls: bool = True,
     ) -> list[dict[str, Any]]:
         center_list = [float(center[0]), float(center[1]), float(center[2])] if center else None
         return self.call(
@@ -181,6 +183,65 @@ class RbxClient:
             max_parts=max_parts,
             exclude=list(exclude) if exclude else [],
             only_collidable=only_collidable,
+            collider_group=collider_group,
+            include_hulls=include_hulls,
+        )
+
+    def collision_groups(self) -> dict[str, Any]:
+        return self.call("collision_groups")
+
+    def terrain_voxels(
+        self,
+        center: tuple[float, float, float] | list[float] | None = None,
+        radius: float | None = None,
+        min_occupancy: float = 0.05,
+        max_voxels: int = 20000,
+    ) -> list[dict[str, Any]]:
+        center_list = [float(center[0]), float(center[1]), float(center[2])] if center else None
+        return self.call(
+            "terrain_voxels",
+            center=center_list,
+            radius=radius,
+            min_occupancy=float(min_occupancy),
+            max_voxels=int(max_voxels),
+        )
+
+    def plan_path(
+        self,
+        goal: tuple[float, float, float] | list[float] | None = None,
+        *,
+        target: str | None = None,
+        start: tuple[float, float, float] | list[float] | None = None,
+        mode: str = "auto",
+        cell_size: float = 2.0,
+        radius: float = 160.0,
+        exclude: list[str] | None = None,
+        collider_group: int | None = None,
+        include_terrain: bool = True,
+        include_hulls: bool = True,
+        debug_png: str | None = None,
+        player_name: str | None = None,
+        dynamic_window_ms: int = 0,
+        predict_horizon_s: float | None = None,
+    ) -> dict[str, Any]:
+        start_list = [float(start[0]), float(start[1]), float(start[2])] if start is not None else None
+        goal_list = [float(goal[0]), float(goal[1]), float(goal[2])] if goal is not None else None
+        return self.call(
+            "plan_path",
+            start=start_list,
+            goal=goal_list,
+            target=target,
+            mode=mode,
+            cell_size=float(cell_size),
+            radius=float(radius),
+            exclude=exclude,
+            collider_group=collider_group,
+            include_terrain=include_terrain,
+            include_hulls=include_hulls,
+            debug_png=debug_png,
+            player_name=player_name,
+            dynamic_window_ms=int(dynamic_window_ms),
+            predict_horizon_s=float(predict_horizon_s) if predict_horizon_s is not None else None,
         )
 
     # ---- Vision ----

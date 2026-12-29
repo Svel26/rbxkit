@@ -41,20 +41,24 @@ def main() -> int:
 
         nav = Navigator(rbx)
         if args.plan_only:
-            player_name = nav._ensure_player_name()
-            start = nav._read_hrp_pos(player_name)
-            parts = rbx.workspace_parts(
-                center=start,
+            res = rbx.plan_path(
+                goal=goal,
+                mode=args.mode,
                 radius=args.radius,
-                exclude=[f"Workspace.{player_name}"],
-                only_collidable=True,
+                debug_png=args.debug_png,
             )
-            path = nav.plan(start, goal, parts, mode=args.mode, debug_png=args.debug_png)
-            print(f"parts={len(parts)} start={start} goal={goal} waypoints={len(path) if path else 0}")
-            if path:
-                for i, wp in enumerate(path):
-                    print(f"  [{i}] ({wp.x:.2f}, {wp.y:.2f}, {wp.z:.2f}) jump={wp.jump}")
-            return 0 if path else 1
+            wps = res.get("waypoints", [])
+            print(
+                f"mode={res.get('mode')} found={res.get('found')} "
+                f"duration={res.get('durationMs', 0.0):.2f}ms "
+                f"parts={res.get('partsCount')} voxels={res.get('voxelsCount')} "
+                f"waypoints={len(wps)}"
+            )
+            for i, wp in enumerate(wps):
+                flags = [f for f in ("jump", "climb", "swim") if wp.get(f)]
+                tag = f" [{','.join(flags)}]" if flags else ""
+                print(f"  [{i}] ({wp['x']:.2f}, {wp['y']:.2f}, {wp['z']:.2f}){tag}")
+            return 0 if res.get("found") else 1
 
         reached = nav.walk_to(
             goal,

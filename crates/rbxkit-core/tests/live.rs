@@ -134,9 +134,9 @@ fn workspace_time_properties() {
 
 /// Player properties on the first player of the running game: `UserId`
 /// (`"int"`, > 0), `Character.Humanoid.Health` (`"float"`, within
-/// `0..=MaxHealth`), and `TeamColor` reported in the exact §5.2 unsupported
-/// shape — the offset exists (added by `offsets update`) but no decoder
-/// spec covers it yet.
+/// `0..=MaxHealth`), `TeamColor` (`"BrickColor"`), and `AccountAge` reported
+/// in the exact §5.2 unsupported shape — the offset exists (added by
+/// `offsets update`) but no decoder spec covers it yet.
 #[test]
 fn player_properties_and_unsupported_shape() {
     let live = live();
@@ -155,6 +155,10 @@ fn player_properties_and_unsupported_shape() {
     let (user_id_type, user_id) = live.get_value(&format!("Players.{name}"), "UserId");
     assert_eq!(user_id_type, "int");
     assert!(user_id.as_i64().is_some_and(|id| id > 0), "{user_id:?}");
+
+    let (tc_type, tc) = live.get_value(&format!("Players.{name}"), "TeamColor");
+    assert_eq!(tc_type, "BrickColor");
+    assert!(tc["number"].as_u64().is_some(), "{tc:?}");
 
     // The character may still be loading right after a join — tolerate that.
     match live.get(&format!("Players.{name}"), "Character.Humanoid.Health") {
@@ -175,14 +179,543 @@ fn player_properties_and_unsupported_shape() {
 
     // §5.2 unsupported contract: exactly {supported, class, property}.
     let result = live
-        .get(&format!("Players.{name}"), "TeamColor")
-        .expect("TeamColor read should not fail");
+        .get(&format!("Players.{name}"), "AccountAge")
+        .expect("AccountAge read should not fail");
     let json = serde_json::to_value(&result).expect("serializes");
     let obj = json.as_object().expect("object");
     assert_eq!(obj.len(), 3, "exactly three keys: {json}");
     assert_eq!(obj["supported"], Value::Bool(false));
     assert_eq!(obj["class"], Value::String("Player".into()));
-    assert_eq!(obj["property"], Value::String("TeamColor".into()));
+    assert_eq!(obj["property"], Value::String("AccountAge".into()));
+}
+
+/// M5 decoders and world geometry against the rbxkit testing place.
+/// Skips gracefully if the running game lacks `Workspace.NavFixtures`.
+#[test]
+fn m5_decoders_and_world_geometry() {
+    use rbxkit_core::project::Vec3;
+    use rbxkit_core::world::{self, PartsQuery, TerrainQuery};
+
+    let live = live();
+    if datamodel::resolve_path(
+        &live.memory,
+        &live.offsets,
+        live.data_model,
+        "Workspace.NavFixtures",
+    )
+    .is_err()
+    {
+        eprintln!("Workspace.NavFixtures not present in running game — skipped");
+        return;
+    }
+
+    // TeamColor (Bright red = 21)
+    let (ty, tc) = live.get_value("Workspace.TeamFixture", "TeamColor");
+    assert_eq!(ty, "BrickColor");
+    assert_eq!(tc["number"], 21);
+    assert_eq!(tc["name"], "Bright red");
+
+    // BillboardGui.Size (UDim2 10,0,2.5,0)
+    let (ty, sz) = live.get_value(
+        "Workspace.NavFixtures.TerrainMarkers.TerrainHillCenter.Label",
+        "Size",
+    );
+    assert_eq!(ty, "UDim2");
+    assert_eq!(sz["x"]["scale"], 10.0);
+    assert_eq!(sz["x"]["offset"], 0);
+    assert_eq!(sz["y"]["scale"], 2.5);
+    assert_eq!(sz["y"]["offset"], 0);
+
+    // CollisionGroup strings + matrix
+    let (_, g_pass) = live.get_value(
+        "Workspace.NavFixtures.CollisionGroups.PassableWall",
+        "CollisionGroup",
+    );
+    let (_, g_solid) = live.get_value(
+        "Workspace.NavFixtures.CollisionGroups.SolidGroupWall",
+        "CollisionGroup",
+    );
+    let (_, g_self) = live.get_value(
+        "Workspace.NavFixtures.CollisionGroups.SelfOnlyWall",
+        "CollisionGroup",
+    );
+    let (_, g_bp) = live.get_value("Workspace.Baseplate", "CollisionGroup");
+    assert_eq!(g_pass, "RbxKitPassable");
+    assert_eq!(g_solid, "RbxKitSolid");
+    assert_eq!(g_self, "RbxKitSelfOnly");
+    assert_eq!(g_bp, "Default");
+
+    let cgt =
+        world::read_collision_groups(&live.memory, &live.offsets, live.data_model).expect("cgt");
+    assert!(!cgt.collides(0, 1));
+    assert!(cgt.collides(0, 2));
+    assert!(!cgt.collides(0, 3));
+    assert!(cgt.collides(3, 3));
+
+    // CSG CollisionFidelity + convex hulls
+    let (ty, fid_box) = live.get_value(
+        "Workspace.NavFixtures.CSGFixtures.Arch_Box",
+        "CollisionFidelity",
+    );
+    assert_eq!(ty, "CollisionFidelity");
+    assert_eq!(fid_box["name"], "Box");
+    let (_, fid_hull) = live.get_value(
+        "Workspace.NavFixtures.CSGFixtures.Arch_Hull",
+        "CollisionFidelity",
+    );
+    assert_eq!(fid_hull["name"], "Hull");
+    let (_, fid_prec) = live.get_value(
+        "Workspace.NavFixtures.CSGFixtures.Arch_Precise",
+        "CollisionFidelity",
+    );
+    assert_eq!(fid_prec["name"], "PreciseConvexDecomposition");
+
+    let csg_parts = world::collect_parts(
+        &live.memory,
+        &live.offsets,
+        live.data_model,
+        &PartsQuery {
+            root_path: Some("Workspace.NavFixtures.CSGFixtures".into()),
+            include_hulls: true,
+            ..Default::default()
+        },
+    )
+    .expect("collect CSG");
+    let arch_precise = csg_parts
+        .iter()
+        .find(|p| p.path.ends_with("Arch_Precise"))
+        .expect("Arch_Precise");
+    let arch_hull = csg_parts
+        .iter()
+        .find(|p| p.path.ends_with("Arch_Hull"))
+        .expect("Arch_Hull");
+    let arch_box = csg_parts
+        .iter()
+        .find(|p| p.path.ends_with("Arch_Box"))
+        .expect("Arch_Box");
+    assert_eq!(arch_precise.collision_hulls.as_ref().unwrap().len(), 3);
+    assert_eq!(arch_hull.collision_hulls.as_ref().unwrap().len(), 1);
+    assert!(arch_box.collision_hulls.is_none());
+
+    // Terrain SmoothGrid voxels (Rock, Grass, Sand, Water)
+    let voxels = world::collect_terrain_voxels(
+        &live.memory,
+        &live.offsets,
+        live.data_model,
+        &TerrainQuery {
+            center: Some(Vec3 {
+                x: -50.0,
+                y: 8.0,
+                z: -50.0,
+            }),
+            radius: Some(60.0),
+            ..Default::default()
+        },
+    )
+    .expect("terrain voxels");
+    assert!(!voxels.is_empty(), "expected terrain voxels");
+    for mat in ["Rock", "Grass", "Sand", "Water"] {
+        assert!(
+            voxels.iter().any(|v| v.material == mat),
+            "missing terrain material {mat}"
+        );
+    }
+    println!(
+        "M5 live OK: cgt={} groups, Arch_Precise hulls=3, voxels={}",
+        cgt.groups.len(),
+        voxels.len()
+    );
+}
+
+/// Live end-to-end check for the safe-Rust 3-tier planner (`nav::plan_live`).
+#[test]
+fn rust_nav_planner_live() {
+    use rbxkit_core::nav::{self, LivePlanRequest, NavMode, PlanOptions};
+    use rbxkit_core::project::Vec3;
+
+    let live = live();
+    if datamodel::resolve_path(
+        &live.memory,
+        &live.offsets,
+        live.data_model,
+        "Workspace.NavFixtures",
+    )
+    .is_err()
+    {
+        eprintln!("Workspace.NavFixtures not present in running game — skipped");
+        return;
+    }
+
+    // Arch_Precise: straight through tunnel.
+    let p_prec = nav::plan_live(
+        &live.memory,
+        &live.offsets,
+        live.data_model,
+        &LivePlanRequest {
+            start: Some(Vec3 {
+                x: 68.0,
+                y: 0.0,
+                z: -72.0,
+            }),
+            goal: Some(Vec3 {
+                x: 68.0,
+                y: 0.0,
+                z: -58.0,
+            }),
+            collider_group: Some(0),
+            include_terrain: false,
+            options: PlanOptions {
+                mode: NavMode::Grid25D,
+                cell_size: 1.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .expect("plan Arch_Precise");
+    assert!(p_prec.found);
+    let prec_dx = p_prec
+        .waypoints
+        .iter()
+        .map(|w| (w.x - 68.0).abs())
+        .fold(0.0_f64, f64::max);
+    assert!(prec_dx < 2.0, "Arch_Precise max_dx={prec_dx}");
+    assert!(
+        p_prec.duration_ms < 200.0,
+        "duration={:.2}ms",
+        p_prec.duration_ms
+    );
+
+    // Arch_Box: detours around arch.
+    let p_box = nav::plan_live(
+        &live.memory,
+        &live.offsets,
+        live.data_model,
+        &LivePlanRequest {
+            start: Some(Vec3 {
+                x: 28.0,
+                y: 0.0,
+                z: -72.0,
+            }),
+            goal: Some(Vec3 {
+                x: 28.0,
+                y: 0.0,
+                z: -58.0,
+            }),
+            collider_group: Some(0),
+            include_terrain: false,
+            options: PlanOptions {
+                mode: NavMode::Grid25D,
+                cell_size: 1.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .expect("plan Arch_Box");
+    assert!(p_box.found);
+    let box_dx = p_box
+        .waypoints
+        .iter()
+        .map(|w| (w.x - 28.0).abs())
+        .fold(0.0_f64, f64::max);
+    assert!(box_dx > 7.0, "Arch_Box max_dx={box_dx}");
+
+    // CollisionGroup: PassableWall straight vs SolidGroupWall detour.
+    let p_pass = nav::plan_live(
+        &live.memory,
+        &live.offsets,
+        live.data_model,
+        &LivePlanRequest {
+            start: Some(Vec3 {
+                x: -10.0,
+                y: 0.0,
+                z: 32.0,
+            }),
+            goal: Some(Vec3 {
+                x: -10.0,
+                y: 0.0,
+                z: 48.0,
+            }),
+            collider_group: Some(0),
+            include_terrain: false,
+            options: PlanOptions {
+                mode: NavMode::Grid25D,
+                cell_size: 1.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .expect("plan PassableWall");
+    assert!(p_pass.found);
+    let pass_dx = p_pass
+        .waypoints
+        .iter()
+        .map(|w| (w.x + 10.0).abs())
+        .fold(0.0_f64, f64::max);
+    assert!(pass_dx < 2.0, "PassableWall max_dx={pass_dx}");
+
+    let p_solid = nav::plan_live(
+        &live.memory,
+        &live.offsets,
+        live.data_model,
+        &LivePlanRequest {
+            start: Some(Vec3 {
+                x: 4.0,
+                y: 0.0,
+                z: 32.0,
+            }),
+            goal: Some(Vec3 {
+                x: 4.0,
+                y: 0.0,
+                z: 48.0,
+            }),
+            collider_group: Some(0),
+            include_terrain: false,
+            options: PlanOptions {
+                mode: NavMode::Grid25D,
+                cell_size: 1.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .expect("plan SolidGroupWall");
+    assert!(p_solid.found);
+    let solid_dx = p_solid
+        .waypoints
+        .iter()
+        .map(|w| (w.x - 4.0).abs())
+        .fold(0.0_f64, f64::max);
+    assert!(solid_dx > 5.0, "SolidGroupWall max_dx={solid_dx}");
+
+    // Terrain ramp/hill/water.
+    let p_ter = nav::plan_live(
+        &live.memory,
+        &live.offsets,
+        live.data_model,
+        &LivePlanRequest {
+            start: Some(Vec3 {
+                x: -42.0,
+                y: 2.0,
+                z: -13.0,
+            }),
+            goal: Some(Vec3 {
+                x: -34.0,
+                y: 8.0,
+                z: -56.0,
+            }),
+            collider_group: Some(0),
+            include_terrain: true,
+            options: PlanOptions {
+                mode: NavMode::Grid25D,
+                cell_size: 2.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .expect("plan terrain");
+    assert!(p_ter.found);
+    assert!(p_ter.voxels_count > 0);
+
+    // TrussLadder -> UpperPlatform climb.
+    let p_climb = nav::plan_live(
+        &live.memory,
+        &live.offsets,
+        live.data_model,
+        &LivePlanRequest {
+            start: Some(Vec3 {
+                x: 46.0,
+                y: 0.0,
+                z: 30.0,
+            }),
+            goal: Some(Vec3 {
+                x: 46.0,
+                y: 16.0,
+                z: 42.0,
+            }),
+            collider_group: Some(0),
+            include_terrain: false,
+            options: PlanOptions {
+                mode: NavMode::Auto,
+                cell_size: 2.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .expect("plan truss climb");
+    assert!(p_climb.found, "expected climb route onto UpperPlatform");
+    assert!(
+        p_climb.waypoints.last().unwrap().y >= 15.0,
+        "final wp: {:?}",
+        p_climb.waypoints.last()
+    );
+    assert!(
+        p_climb.waypoints.iter().any(|w| w.climb),
+        "expected climb waypoint: {:?}",
+        p_climb.waypoints
+    );
+
+    println!(
+        "rust_nav_planner_live OK: precise={:.2}ms box={:.2}ms terrain={:.2}ms ({} vox) climb={} wps ({:.2}ms)",
+        p_prec.duration_ms,
+        p_box.duration_ms,
+        p_ter.duration_ms,
+        p_ter.voxels_count,
+        p_climb.waypoints.len(),
+        p_climb.duration_ms
+    );
+}
+
+/// Live test for `MotionTracker`, swept moving obstacles, and moving platforms.
+#[test]
+fn dynamic_obstacles_and_moving_platforms_live() {
+    use rbxkit_core::nav::{self, LivePlanRequest, NavMode, PlanOptions};
+    use rbxkit_core::project::Vec3;
+    use rbxkit_core::world::{self, MotionTracker, PartsQuery};
+
+    let live = live();
+    if datamodel::resolve_path(
+        &live.memory,
+        &live.offsets,
+        live.data_model,
+        "Workspace.NavFixtures.ClimbingAndDynamic",
+    )
+    .is_err()
+    {
+        eprintln!("Workspace.NavFixtures.ClimbingAndDynamic not present — skipped");
+        return;
+    }
+
+    let q = PartsQuery {
+        root_path: Some("Workspace.NavFixtures.ClimbingAndDynamic".into()),
+        only_collidable: true,
+        ..Default::default()
+    };
+    let mut tracker = MotionTracker::new();
+    let mut s0 =
+        world::collect_parts(&live.memory, &live.offsets, live.data_model, &q).expect("collect s0");
+    tracker.update(&mut s0, Instant::now());
+
+    // Sample twice (retry once if either oscillating part happened to be right at its peak).
+    let mut obs_speed = 0.0;
+    let mut plat_speed = 0.0;
+    let mut start_speed = 0.0;
+    let mut end_speed = 0.0;
+    for wait_ms in [120u64, 250u64] {
+        std::thread::sleep(Duration::from_millis(wait_ms));
+        let mut s = world::collect_parts(&live.memory, &live.offsets, live.data_model, &q)
+            .expect("collect s");
+        tracker.update(&mut s, Instant::now());
+        obs_speed = s
+            .iter()
+            .find(|p| p.path.ends_with("MovingObstacle"))
+            .map(world::part_speed)
+            .unwrap_or(0.0);
+        plat_speed = s
+            .iter()
+            .find(|p| p.path.ends_with("MovingPlatform"))
+            .map(world::part_speed)
+            .unwrap_or(0.0);
+        start_speed = s
+            .iter()
+            .find(|p| p.path.ends_with("StartLedge"))
+            .map(world::part_speed)
+            .unwrap_or(0.0);
+        end_speed = s
+            .iter()
+            .find(|p| p.path.ends_with("EndLedge"))
+            .map(world::part_speed)
+            .unwrap_or(0.0);
+        if obs_speed >= 0.5 && plat_speed >= 0.5 {
+            break;
+        }
+    }
+    assert!(obs_speed >= 0.5, "MovingObstacle speed={obs_speed}");
+    assert!(plat_speed >= 0.5, "MovingPlatform speed={plat_speed}");
+    assert!(start_speed < 0.25, "StartLedge speed={start_speed}");
+    assert!(end_speed < 0.25, "EndLedge speed={end_speed}");
+
+    // Plan across MovingObstacle lane.
+    let p_obs = nav::plan_live(
+        &live.memory,
+        &live.offsets,
+        live.data_model,
+        &LivePlanRequest {
+            start: Some(Vec3 {
+                x: 74.0,
+                y: 0.0,
+                z: 14.0,
+            }),
+            goal: Some(Vec3 {
+                x: 74.0,
+                y: 0.0,
+                z: 30.0,
+            }),
+            collider_group: Some(0),
+            include_terrain: false,
+            dynamic_window_ms: 120,
+            options: PlanOptions {
+                mode: NavMode::Grid25D,
+                cell_size: 1.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .expect("plan MovingObstacle lane");
+    assert!(p_obs.found);
+    assert!(
+        p_obs.moving_parts_count >= 1,
+        "expected moving_parts_count >= 1, got {}",
+        p_obs.moving_parts_count
+    );
+
+    // Plan across MovingPlatform (StartLedge -> MovingPlatform -> EndLedge).
+    let p_plat = nav::plan_live(
+        &live.memory,
+        &live.offsets,
+        live.data_model,
+        &LivePlanRequest {
+            start: Some(Vec3 {
+                x: 60.0,
+                y: 5.0,
+                z: 42.0,
+            }),
+            goal: Some(Vec3 {
+                x: 88.0,
+                y: 5.0,
+                z: 42.0,
+            }),
+            collider_group: Some(0),
+            include_terrain: false,
+            dynamic_window_ms: 120,
+            options: PlanOptions {
+                mode: NavMode::Auto,
+                cell_size: 2.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .expect("plan MovingPlatform");
+    assert!(p_plat.found, "expected route across MovingPlatform");
+    assert!(
+        p_plat.waypoints.iter().any(|w| {
+            w.platform.as_deref() == Some("Workspace.NavFixtures.ClimbingAndDynamic.MovingPlatform")
+        }),
+        "expected MovingPlatform waypoint: {:?}",
+        p_plat.waypoints
+    );
+
+    println!(
+        "dynamic live OK: obs={obs_speed:.2} st/s plat={plat_speed:.2} st/s moving_parts={} plat_wps={}",
+        p_obs.moving_parts_count,
+        p_plat.waypoints.len()
+    );
 }
 
 /// The current camera's CFrame decodes to a valid rotation: unit-length,

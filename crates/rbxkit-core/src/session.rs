@@ -9,7 +9,7 @@
 
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -19,12 +19,13 @@ use crate::datamodel::{self, TreeOptions};
 use crate::error::{Error, Result};
 use crate::input;
 use crate::memory::Memory;
+use crate::nav::{self, LivePlanRequest, NavMode, PlanOptions};
 use crate::offsets::{self, Offsets};
 use crate::project::{self, Vec3, Viewport};
 use crate::props;
 use crate::time::utc_now_rfc3339;
 use crate::vision::{self, CaptureRect, Capturer};
-use crate::world::{self, PartsQuery};
+use crate::world::{self, MotionTracker, PartsQuery, TerrainQuery};
 
 fn default_tolerance() -> u8 {
     15
@@ -56,6 +57,18 @@ fn default_button() -> String {
 
 fn default_max_parts() -> usize {
     world::DEFAULT_MAX_PARTS
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_min_occupancy() -> f32 {
+    0.05
+}
+
+fn default_max_voxels() -> usize {
+    world::DEFAULT_MAX_VOXELS
 }
 
 /// Incoming NDJSON request line.
@@ -145,6 +158,51 @@ pub enum RequestCmd {
         exclude: Vec<String>,
         #[serde(default)]
         only_collidable: bool,
+        #[serde(default)]
+        collider_group: Option<u8>,
+        #[serde(default = "default_true")]
+        include_hulls: bool,
+    },
+    CollisionGroups,
+    TerrainVoxels {
+        #[serde(default)]
+        center: Option<[f64; 3]>,
+        #[serde(default)]
+        radius: Option<f64>,
+        #[serde(default = "default_min_occupancy")]
+        min_occupancy: f32,
+        #[serde(default = "default_max_voxels")]
+        max_voxels: usize,
+    },
+    PlanPath {
+        #[serde(default)]
+        start: Option<[f64; 3]>,
+        #[serde(default)]
+        goal: Option<[f64; 3]>,
+        #[serde(default)]
+        target: Option<String>,
+        #[serde(default)]
+        mode: Option<String>,
+        #[serde(default)]
+        cell_size: Option<f64>,
+        #[serde(default)]
+        radius: Option<f64>,
+        #[serde(default)]
+        exclude: Option<Vec<String>>,
+        #[serde(default)]
+        collider_group: Option<u8>,
+        #[serde(default = "default_true")]
+        include_terrain: bool,
+        #[serde(default = "default_true")]
+        include_hulls: bool,
+        #[serde(default)]
+        debug_png: Option<PathBuf>,
+        #[serde(default)]
+        player_name: Option<String>,
+        #[serde(default)]
+        dynamic_window_ms: u64,
+        #[serde(default)]
+        predict_horizon_s: Option<f64>,
     },
     Click {
         #[serde(default)]
@@ -230,6 +288,7 @@ pub struct LiveSession {
     offsets: Offsets,
     data_model: u64,
     capturer: Option<Capturer>,
+    motion_tracker: MotionTracker,
 }
 
 impl LiveSession {
@@ -260,6 +319,7 @@ impl LiveSession {
             offsets,
             data_model,
             capturer: None,
+            motion_tracker: MotionTracker::new(),
         })
     }
 
@@ -513,6 +573,8 @@ impl SessionBackend for LiveSession {
                 max_parts,
                 exclude,
                 only_collidable,
+                collider_group,
+                include_hulls,
             } => {
                 let query = PartsQuery {
                     root_path: root,
@@ -521,10 +583,89 @@ impl SessionBackend for LiveSession {
                     max_parts,
                     exclude_prefixes: exclude,
                     only_collidable,
+                    collider_group,
+                    include_hulls,
                 };
-                let parts =
+                let mut parts =
                     world::collect_parts(&self.memory, &self.offsets, self.data_model, &query)?;
+                self.motion_tracker.update(&mut parts, Instant::now());
                 serde_json::to_value(parts).map_err(|e| Error::Other(e.to_string()))
+            }
+            RequestCmd::CollisionGroups => {
+                let table =
+                    world::read_collision_groups(&self.memory, &self.offsets, self.data_model)?;
+                serde_json::to_value(table).map_err(|e| Error::Other(e.to_string()))
+            }
+            RequestCmd::TerrainVoxels {
+                center,
+                radius,
+                min_occupancy,
+                max_voxels,
+            } => {
+                let query = TerrainQuery {
+                    center: center.map(|[x, y, z]| Vec3 { x, y, z }),
+                    radius,
+                    min_occupancy,
+                    max_voxels,
+                };
+                let voxels = world::collect_terrain_voxels(
+                    &self.memory,
+                    &self.offsets,
+                    self.data_model,
+                    &query,
+                )?;
+                serde_json::to_value(voxels).map_err(|e| Error::Other(e.to_string()))
+            }
+            RequestCmd::PlanPath {
+                start,
+                goal,
+                target,
+                mode,
+                cell_size,
+                radius,
+                exclude,
+                collider_group,
+                include_terrain,
+                include_hulls,
+                debug_png,
+                player_name,
+                dynamic_window_ms,
+                predict_horizon_s,
+            } => {
+                let parsed_mode = match mode.as_deref() {
+                    Some(m) => NavMode::parse_str(m)?,
+                    None => NavMode::Auto,
+                };
+                let mut options = PlanOptions {
+                    mode: parsed_mode,
+                    cell_size: cell_size.unwrap_or(2.0),
+                    debug_png,
+                    ..Default::default()
+                };
+                if let Some(h) = predict_horizon_s {
+                    options.predict_horizon_s = h;
+                }
+                let req = LivePlanRequest {
+                    start: start.map(|[x, y, z]| Vec3 { x, y, z }),
+                    goal: goal.map(|[x, y, z]| Vec3 { x, y, z }),
+                    target,
+                    player_name,
+                    radius: radius.unwrap_or(160.0),
+                    exclude,
+                    collider_group,
+                    include_terrain,
+                    include_hulls,
+                    dynamic_window_ms,
+                    options,
+                };
+                let result = nav::plan_live_tracked(
+                    &self.memory,
+                    &self.offsets,
+                    self.data_model,
+                    &req,
+                    &mut self.motion_tracker,
+                )?;
+                serde_json::to_value(result).map_err(|e| Error::Other(e.to_string()))
             }
             RequestCmd::Click {
                 x,
@@ -746,8 +887,13 @@ mod tests {
             r#"{"cmd":"key","key":"W","hold_ms":200,"jitter_ms":50}"#,
             r#"{"cmd":"key_down","key":"W","bg":false}"#,
             r#"{"cmd":"key_up","key":"W","bg":true}"#,
-            r#"{"cmd":"workspace_parts","root":"Workspace","center":[0,0,0],"radius":160,"max_parts":500,"exclude":["Workspace.Me"],"only_collidable":true}"#,
+            r#"{"cmd":"workspace_parts","root":"Workspace","center":[0,0,0],"radius":160,"max_parts":500,"exclude":["Workspace.Me"],"only_collidable":true,"collider_group":0,"include_hulls":false}"#,
             r#"{"cmd":"workspace_parts"}"#,
+            r#"{"cmd":"collision_groups"}"#,
+            r#"{"cmd":"terrain_voxels","center":[-50,6,-50],"radius":60,"min_occupancy":0.1,"max_voxels":5000}"#,
+            r#"{"cmd":"terrain_voxels"}"#,
+            r#"{"cmd":"plan_path","target":"Workspace.Fixtures.WedgePartFixture","mode":"auto"}"#,
+            r#"{"cmd":"plan_path","start":[68,0,-72],"goal":[68,0,-58],"mode":"grid25d","cell_size":1.0,"include_terrain":false,"dynamic_window_ms":120,"predict_horizon_s":0.5}"#,
             r#"{"cmd":"click","x":-1800,"y":500,"button":"left"}"#,
             r#"{"cmd":"click","project":"Workspace.Part"}"#,
             r#"{"cmd":"move","x":10,"y":-5,"relative":true}"#,

@@ -202,5 +202,203 @@ class TestSurfaceGraph3D(unittest.TestCase):
         self.assertTrue(any(wp.jump for wp in p_gap))
 
 
+class TestM5Geometry(unittest.TestCase):
+    def test_arch_precise_hulls_allow_tunnel_vs_box_detour(self) -> None:
+        floor = make_part("Floor", (0, -1, 0), (80, 2, 80))
+        arch_precise = make_part(
+            "Arch_Precise",
+            (0, 6, 0),
+            (14, 12, 4),
+            cls="UnionOperation",
+        )
+        arch_precise["collisionFidelity"] = "PreciseConvexDecomposition"
+        arch_precise["collisionHulls"] = [
+            {"min": {"x": -7, "y": -6, "z": -2}, "max": {"x": -4, "y": 6, "z": 2}},
+            {"min": {"x": 4, "y": -6, "z": -2}, "max": {"x": 7, "y": 6, "z": 2}},
+            {"min": {"x": -7, "y": 2, "z": -2}, "max": {"x": 7, "y": 6, "z": 2}},
+        ]
+        g_prec = nav.GridMap25D.build([floor, arch_precise], (-20, -20), (20, 20), cell_size=1.0, start_y=0.0)
+        p_prec = g_prec.find_path((0, 0, -10), (0, 0, 10))
+        self.assertIsNotNone(p_prec)
+        assert p_prec is not None
+        self.assertTrue(all(abs(wp.x) < 2.0 for wp in p_prec))
+
+        arch_box = make_part("Arch_Box", (0, 6, 0), (14, 12, 4), cls="UnionOperation")
+        arch_box["collisionFidelity"] = "Box"
+        g_box = nav.GridMap25D.build([floor, arch_box], (-20, -20), (20, 20), cell_size=1.0, start_y=0.0)
+        p_box = g_box.find_path((0, 0, -10), (0, 0, 10))
+        self.assertIsNotNone(p_box)
+        assert p_box is not None
+        self.assertTrue(any(abs(wp.x) > 7.5 for wp in p_box))
+
+    def test_collision_group_filtering(self) -> None:
+        floor = make_part("Floor", (0, -1, 0), (80, 2, 80))
+        passable = make_part("PassableWall", (0, 5, 0), (14, 10, 2))
+        passable["collisionGroupId"] = 1
+        solid = make_part("SolidGroupWall", (0, 5, 0), (14, 10, 2))
+        solid["collisionGroupId"] = 2
+        self_only = make_part("SelfOnlyWall", (0, 5, 0), (14, 10, 2))
+        self_only["collisionGroupId"] = 3
+
+        cg_table = {
+            "groups": [
+                {"id": 0, "name": "Default", "mask": 0xFFFFFFF5},       # collides 0, 2; not 1, 3
+                {"id": 1, "name": "RbxKitPassable", "mask": 0xFFFFFFFE},
+                {"id": 2, "name": "RbxKitSolid", "mask": 0xFFFFFFFF},
+                {"id": 3, "name": "RbxKitSelfOnly", "mask": 0xFFFFFFFE}, # collides with 3, not 0
+            ]
+        }
+
+        self.assertFalse(nav.is_solid(passable, collider_group=0, collision_groups=cg_table))
+        self.assertTrue(nav.is_solid(solid, collider_group=0, collision_groups=cg_table))
+        self.assertFalse(nav.is_solid(self_only, collider_group=0, collision_groups=cg_table))
+        self.assertTrue(nav.is_solid(self_only, collider_group=3, collision_groups=cg_table))
+
+        g_pass = nav.GridMap25D.build(
+            [floor, passable], (-20, -20), (20, 20), cell_size=2.0,
+            collider_group=0, collision_groups=cg_table,
+        )
+        p_pass = g_pass.find_path((0, 0, -10), (0, 0, 10))
+        self.assertIsNotNone(p_pass)
+        assert p_pass is not None
+        self.assertTrue(all(abs(wp.x) < 3.0 for wp in p_pass))
+
+        g_block = nav.GridMap25D.build(
+            [floor, self_only], (-20, -20), (20, 20), cell_size=2.0,
+            collider_group=3, collision_groups=cg_table,
+        )
+        # Floor is in Default (0), which does not collide with group 3 -> no floor under group 3.
+        self.assertIsNone(g_block.find_path((0, 0, -10), (0, 0, 10)))
+
+        # With a floor in group 2 (RbxKitSolid, collides with all groups), group 3 detours around SelfOnlyWall.
+        solid_floor = make_part("SolidFloor", (0, -1, 0), (80, 2, 80))
+        solid_floor["collisionGroupId"] = 2
+        g_block2 = nav.GridMap25D.build(
+            [solid_floor, self_only], (-20, -20), (20, 20), cell_size=2.0,
+            collider_group=3, collision_groups=cg_table,
+        )
+        p_block = g_block2.find_path((0, 0, -10), (0, 0, 10))
+        self.assertIsNotNone(p_block)
+        assert p_block is not None
+        self.assertTrue(any(abs(wp.x) > 7.0 for wp in p_block))
+
+    def test_terrain_voxels_solid_and_water(self) -> None:
+        floor = make_part("Floor", (0, -1, 0), (80, 2, 80))
+        voxels = [
+            # Solid rock hill at (0, 6, 0) + (0, 10, 0)
+            {"x": 0.0, "y": 2.0, "z": 0.0, "materialId": 8, "material": "Rock", "occupancy": 1.0, "waterOccupancy": 0.0},
+            {"x": 0.0, "y": 6.0, "z": 0.0, "materialId": 8, "material": "Rock", "occupancy": 1.0, "waterOccupancy": 0.0},
+            # Water pool strip along x=8..16
+            {"x": 10.0, "y": 2.0, "z": 0.0, "materialId": 1, "material": "Water", "occupancy": 0.0, "waterOccupancy": 1.0},
+            {"x": 14.0, "y": 2.0, "z": 0.0, "materialId": 1, "material": "Water", "occupancy": 0.0, "waterOccupancy": 1.0},
+        ]
+        solid_obbs, water_vox = nav.terrain_voxels_to_obbs(voxels)
+        self.assertEqual(len(solid_obbs), 2)
+        self.assertEqual(len(water_vox), 2)
+
+        grid = nav.GridMap25D.build(
+            [floor], (-20, -20), (24, 20), cell_size=2.0, start_y=0.0, terrain_voxels=voxels
+        )
+        # Water cells tagged at x=10..14, z=0
+        wix, wiz = grid.world_to_cell(10.0, 0.0)
+        self.assertIn((wix, wiz), grid.water_cells)
+        # Path across water stays traversable
+        p_water = grid.find_path((10, 4, -8), (10, 4, 8))
+        self.assertIsNotNone(p_water)
+
+        graph = nav.SurfaceGraph3D.build([floor], cell_size=3.0, terrain_voxels=voxels)
+        self.assertTrue(any(y >= 7.5 for _, y, _ in graph.nodes))
+
+    def test_navigator_plan_remote_deserializes_flags(self) -> None:
+        calls: list[dict] = []
+
+        class MockRbx:
+            def get(self, path: str):
+                if path.endswith(".Position"):
+                    return {"x": 0.0, "y": 0.0, "z": 0.0}
+                return "Bot"
+
+            def plan_path(self, **kwargs):
+                calls.append(kwargs)
+                return {
+                    "found": True,
+                    "mode": "surface3d",
+                    "waypoints": [
+                        {"x": 0.0, "y": 0.0, "z": 0.0, "jump": False, "climb": False, "swim": False},
+                        {"x": 0.0, "y": 16.0, "z": 0.0, "jump": False, "climb": True, "swim": False},
+                        {"x": 8.0, "y": 16.0, "z": 0.0, "jump": False, "climb": False, "swim": True},
+                    ],
+                }
+
+        n = nav.Navigator(MockRbx(), player_name="Bot")
+        wps = n.plan_remote((8.0, 16.0, 0.0), mode="auto", start=(0.0, 0.0, 0.0))
+        self.assertIsNotNone(wps)
+        assert wps is not None
+        self.assertEqual(len(wps), 3)
+        self.assertTrue(wps[1].climb)
+        self.assertTrue(wps[2].swim)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["mode"], "auto")
+
+    def test_plan_remote_platform_and_steerer_waits_for_range(self) -> None:
+        class PlatformMockRbx:
+            def __init__(self) -> None:
+                self.tick = 0
+                self.held: list[str] = []
+                self.released: list[str] = []
+
+            def plan_path(self, **kwargs):
+                return {
+                    "found": True,
+                    "mode": "surface3d",
+                    "waypoints": [
+                        {
+                            "x": 74.0,
+                            "y": 5.0,
+                            "z": 42.0,
+                            "jump": True,
+                            "climb": False,
+                            "swim": False,
+                            "platform": "Workspace.MovingPlatform",
+                        }
+                    ],
+                }
+
+            def get(self, path: str):
+                if path == "Workspace.MovingPlatform.Position":
+                    self.tick += 1
+                    # First 2 polls: platform is far (x=80, dist=20 > 8.5) -> must wait!
+                    if self.tick <= 2:
+                        return {"x": 80.0, "y": 4.5, "z": 42.0}
+                    # Third poll: platform swings close (x=66, dist=6 <= 8.5).
+                    return {"x": 66.0, "y": 4.5, "z": 42.0}
+                if path.endswith(".Position"):
+                    # Player reaches platform on 4th poll.
+                    return {"x": 66.0 if self.tick >= 4 else 60.0, "y": 5.0, "z": 42.0}
+                if path.endswith(".CFrame"):
+                    return {"rotation": {"m11": 1, "m12": 0, "m13": 0, "m21": 0, "m22": 1, "m23": 0, "m31": 0, "m32": 0, "m33": 1}}
+                return None
+
+            def key_down(self, k: str) -> None:
+                self.held.append(k)
+
+            def key_up(self, k: str) -> None:
+                self.released.append(k)
+
+            def key(self, k: str, hold_ms: int = 50, jitter_ms: int = 0) -> None:
+                self.held.append(k)
+
+        rbx = PlatformMockRbx()
+        n = nav.Navigator(rbx, player_name="Bot")
+        wps = n.plan_remote((88.0, 5.0, 42.0), mode="auto", start=(60.0, 5.0, 42.0))
+        self.assertIsNotNone(wps)
+        assert wps is not None
+        self.assertEqual(wps[0].platform, "Workspace.MovingPlatform")
+
+        ok = nav.Steerer.walk_to_direct(rbx, "Bot", wps[0], tolerance=3.5, timeout_s=2.0, poll_hz=50.0)
+        self.assertTrue(ok)
+        self.assertGreaterEqual(rbx.tick, 4)
+
+
 if __name__ == "__main__":
     unittest.main()
