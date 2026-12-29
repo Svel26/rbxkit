@@ -331,6 +331,48 @@ enum InputCommand {
         #[arg(long)]
         pid: Option<u32>,
     },
+    /// Press and hold a mouse button (optionally moving to (x, y) first)
+    MouseDown {
+        /// Mouse button: left, right, or middle
+        #[arg(long, default_value = "left")]
+        button: String,
+        /// Optional desktop X coordinate
+        #[arg(long, allow_hyphen_values = true, requires = "y")]
+        x: Option<i32>,
+        /// Optional desktop Y coordinate
+        #[arg(long, allow_hyphen_values = true, requires = "x")]
+        y: Option<i32>,
+        /// Background PostMessage mode
+        #[arg(long)]
+        bg: bool,
+        /// Activate the Roblox window before sending foreground input
+        #[arg(long)]
+        focus: bool,
+        /// Target a specific Roblox PID (default: the only one found)
+        #[arg(long)]
+        pid: Option<u32>,
+    },
+    /// Release a mouse button (optionally moving to (x, y) first)
+    MouseUp {
+        /// Mouse button: left, right, or middle
+        #[arg(long, default_value = "left")]
+        button: String,
+        /// Optional desktop X coordinate
+        #[arg(long, allow_hyphen_values = true, requires = "y")]
+        x: Option<i32>,
+        /// Optional desktop Y coordinate
+        #[arg(long, allow_hyphen_values = true, requires = "x")]
+        y: Option<i32>,
+        /// Background PostMessage mode
+        #[arg(long)]
+        bg: bool,
+        /// Activate the Roblox window before sending foreground input
+        #[arg(long)]
+        focus: bool,
+        /// Target a specific Roblox PID (default: the only one found)
+        #[arg(long)]
+        pid: Option<u32>,
+    },
     /// Move the cursor to (x, y), or by a relative delta with --relative
     Move {
         #[arg(allow_hyphen_values = true)]
@@ -1675,6 +1717,49 @@ fn cmd_input(command: InputCommand) -> Result<()> {
                 )
             } else {
                 input::click(btn, x, y, hold, jitter)
+            }
+        }
+        InputCommand::MouseDown {
+            button,
+            x,
+            y,
+            bg,
+            focus,
+            pid,
+        } => {
+            let btn = input::parse_mouse_button(&button)?;
+            let pos = x.zip(y);
+            let window = prepare_window(pid, bg, focus)?;
+            if bg {
+                input::bg_mouse_down(window.as_ref().expect("bg requires window"), btn, pos)
+            } else {
+                if let Some((sx, sy)) = pos {
+                    input::move_to(sx, sy)?;
+                    std::thread::sleep(Duration::from_millis(20));
+                    input::move_rel(1, 0)?;
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                input::mouse_down(btn)
+            }
+        }
+        InputCommand::MouseUp {
+            button,
+            x,
+            y,
+            bg,
+            focus,
+            pid,
+        } => {
+            let btn = input::parse_mouse_button(&button)?;
+            let pos = x.zip(y);
+            let window = prepare_window(pid, bg, focus)?;
+            if bg {
+                input::bg_mouse_up(window.as_ref().expect("bg requires window"), btn, pos)
+            } else {
+                if let Some((sx, sy)) = pos {
+                    input::move_to(sx, sy)?;
+                }
+                input::mouse_up(btn)
             }
         }
         InputCommand::Move {

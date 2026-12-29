@@ -220,6 +220,30 @@ pub enum RequestCmd {
         #[serde(default)]
         bg: bool,
     },
+    MouseDown {
+        #[serde(default = "default_button")]
+        button: String,
+        #[serde(default)]
+        x: Option<i32>,
+        #[serde(default)]
+        y: Option<i32>,
+        #[serde(default)]
+        project: Option<String>,
+        #[serde(default)]
+        bg: bool,
+    },
+    MouseUp {
+        #[serde(default = "default_button")]
+        button: String,
+        #[serde(default)]
+        x: Option<i32>,
+        #[serde(default)]
+        y: Option<i32>,
+        #[serde(default)]
+        project: Option<String>,
+        #[serde(default)]
+        bg: bool,
+    },
     Move {
         x: i32,
         y: i32,
@@ -359,6 +383,46 @@ impl LiveSession {
             .as_mut()
             .expect("just initialized")
             .capture(rect)
+    }
+
+    fn resolve_optional_point(
+        &mut self,
+        x: Option<i32>,
+        y: Option<i32>,
+        proj_path: Option<String>,
+        cmd_name: &str,
+    ) -> Result<Option<(i32, i32)>> {
+        match proj_path {
+            Some(path) => {
+                let window = self.ensure_window()?;
+                let viewport = Viewport::from_window(&window);
+                let proj = project::project_path(
+                    &self.memory,
+                    &self.offsets,
+                    self.data_model,
+                    &path,
+                    &viewport,
+                )?;
+                if !proj.visible {
+                    return Err(Error::Other(format!(
+                        "projected target '{path}' is not visible on screen"
+                    )));
+                }
+                Ok(Some((
+                    proj.screen.x.round() as i32,
+                    proj.screen.y.round() as i32,
+                )))
+            }
+            None => match (x, y) {
+                (Some(x), Some(y)) => Ok(Some((x, y))),
+                (None, None) => Ok(None),
+                _ => Err(Error::BadArguments {
+                    message: format!(
+                        "{cmd_name} requires both 'x' and 'y' when passing coordinates"
+                    ),
+                }),
+            },
+        }
     }
 
     fn info_json(&self) -> Value {
@@ -678,34 +742,11 @@ impl SessionBackend for LiveSession {
             } => {
                 let use_bg = bg || self.force_bg;
                 let btn = input::parse_mouse_button(&button)?;
-                let (sx, sy) = match proj_path {
-                    Some(path) => {
-                        let window = self.ensure_window()?;
-                        let viewport = Viewport::from_window(&window);
-                        let proj = project::project_path(
-                            &self.memory,
-                            &self.offsets,
-                            self.data_model,
-                            &path,
-                            &viewport,
-                        )?;
-                        if !proj.visible {
-                            return Err(Error::Other(format!(
-                                "projected target '{path}' is not visible on screen"
-                            )));
-                        }
-                        (proj.screen.x.round() as i32, proj.screen.y.round() as i32)
-                    }
-                    None => match (x, y) {
-                        (Some(x), Some(y)) => (x, y),
-                        _ => {
-                            return Err(Error::BadArguments {
-                                message: "click requires either 'project' or both 'x' and 'y'"
-                                    .into(),
-                            });
-                        }
-                    },
-                };
+                let (sx, sy) = self
+                    .resolve_optional_point(x, y, proj_path, "click")?
+                    .ok_or_else(|| Error::BadArguments {
+                        message: "click requires either 'project' or both 'x' and 'y'".into(),
+                    })?;
                 let window = self.maybe_focus(use_bg)?;
                 if use_bg {
                     input::bg_click(&window, btn, sx, sy, hold_ms, jitter_ms)?;
@@ -713,6 +754,58 @@ impl SessionBackend for LiveSession {
                     input::click(btn, sx, sy, hold_ms, jitter_ms)?;
                 }
                 Ok(json!({ "x": sx, "y": sy, "button": button }))
+            }
+            RequestCmd::MouseDown {
+                button,
+                x,
+                y,
+                project: proj_path,
+                bg,
+            } => {
+                let use_bg = bg || self.force_bg;
+                let btn = input::parse_mouse_button(&button)?;
+                let pos = self.resolve_optional_point(x, y, proj_path, "mouse_down")?;
+                let window = self.maybe_focus(use_bg)?;
+                if use_bg {
+                    input::bg_mouse_down(&window, btn, pos)?;
+                } else {
+                    if let Some((sx, sy)) = pos {
+                        input::hover_for_click(sx, sy)?;
+                    }
+                    input::mouse_down(btn)?;
+                }
+                let mut out = json!({ "ok": true, "button": button, "down": true });
+                if let Some((sx, sy)) = pos {
+                    out["x"] = json!(sx);
+                    out["y"] = json!(sy);
+                }
+                Ok(out)
+            }
+            RequestCmd::MouseUp {
+                button,
+                x,
+                y,
+                project: proj_path,
+                bg,
+            } => {
+                let use_bg = bg || self.force_bg;
+                let btn = input::parse_mouse_button(&button)?;
+                let pos = self.resolve_optional_point(x, y, proj_path, "mouse_up")?;
+                let window = self.maybe_focus(use_bg)?;
+                if use_bg {
+                    input::bg_mouse_up(&window, btn, pos)?;
+                } else {
+                    if let Some((sx, sy)) = pos {
+                        input::move_to(sx, sy)?;
+                    }
+                    input::mouse_up(btn)?;
+                }
+                let mut out = json!({ "ok": true, "button": button, "down": false });
+                if let Some((sx, sy)) = pos {
+                    out["x"] = json!(sx);
+                    out["y"] = json!(sy);
+                }
+                Ok(out)
             }
             RequestCmd::Move { x, y, relative, bg } => {
                 let use_bg = bg || self.force_bg;
@@ -896,6 +989,11 @@ mod tests {
             r#"{"cmd":"plan_path","start":[68,0,-72],"goal":[68,0,-58],"mode":"grid25d","cell_size":1.0,"include_terrain":false,"dynamic_window_ms":120,"predict_horizon_s":0.5}"#,
             r#"{"cmd":"click","x":-1800,"y":500,"button":"left"}"#,
             r#"{"cmd":"click","project":"Workspace.Part"}"#,
+            r#"{"cmd":"mouse_down"}"#,
+            r#"{"cmd":"mouse_down","button":"right","x":100,"y":200,"bg":false}"#,
+            r#"{"cmd":"mouse_down","button":"left","project":"Workspace.Part","bg":true}"#,
+            r#"{"cmd":"mouse_up"}"#,
+            r#"{"cmd":"mouse_up","button":"middle","x":150,"y":250,"bg":true}"#,
             r#"{"cmd":"move","x":10,"y":-5,"relative":true}"#,
             r#"{"cmd":"wheel","delta":-120}"#,
             r#"{"cmd":"quit"}"#,

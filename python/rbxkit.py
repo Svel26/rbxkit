@@ -41,6 +41,17 @@ def _default_rbx_bin() -> str:
     return "rbx"
 
 
+def _normalize_mouse_button(button: str) -> str:
+    norm = button.strip().lower()
+    if norm in ("left", "l", "lmb", "1"):
+        return "left"
+    if norm in ("right", "r", "rmb", "2"):
+        return "right"
+    if norm in ("middle", "m", "mmb", "3"):
+        return "middle"
+    return norm
+
+
 class RbxClient:
     """Persistent stdio NDJSON session wrapping a single `rbx session` process."""
 
@@ -66,6 +77,7 @@ class RbxClient:
         self._proc: subprocess.Popen[str] | None = None
         self._next_id = 1
         self._held_keys: dict[str, bool] = {}
+        self._held_mouse: dict[str, tuple[bool, int | None, int | None]] = {}
 
     def __enter__(self) -> "RbxClient":
         self.start()
@@ -89,6 +101,7 @@ class RbxClient:
 
     def close(self) -> None:
         self.release_all_keys()
+        self.release_all_mouse()
         proc = self._proc
         if proc is None:
             return
@@ -306,6 +319,53 @@ class RbxClient:
         for name, bg in held:
             try:
                 self.call("key_up", key=name, bg=bg)
+            except Exception:
+                pass
+
+    def mouse_down(
+        self,
+        button: str = "left",
+        x: int | float | None = None,
+        y: int | float | None = None,
+        *,
+        project: str | None = None,
+        bg: bool = False,
+    ) -> dict[str, Any]:
+        norm = _normalize_mouse_button(button)
+        rx = int(round(x)) if x is not None else None
+        ry = int(round(y)) if y is not None else None
+        res = self.call("mouse_down", button=button, x=rx, y=ry, project=project, bg=bg)
+        # Remember coordinates only for background PostMessage releases so
+        # foreground shutdown never warps the user's cursor back.
+        if bg:
+            self._held_mouse[norm] = (True, res.get("x", rx), res.get("y", ry))
+        else:
+            self._held_mouse[norm] = (False, None, None)
+        return res
+
+    def mouse_up(
+        self,
+        button: str = "left",
+        x: int | float | None = None,
+        y: int | float | None = None,
+        *,
+        project: str | None = None,
+        bg: bool = False,
+    ) -> dict[str, Any]:
+        norm = _normalize_mouse_button(button)
+        rx = int(round(x)) if x is not None else None
+        ry = int(round(y)) if y is not None else None
+        self._held_mouse.pop(norm, None)
+        return self.call("mouse_up", button=button, x=rx, y=ry, project=project, bg=bg)
+
+    def release_all_mouse(self) -> None:
+        held = list(self._held_mouse.items())
+        self._held_mouse.clear()
+        if not held or self._proc is None or self._proc.poll() is not None:
+            return
+        for button, (bg, x, y) in held:
+            try:
+                self.call("mouse_up", button=button, x=x, y=y, bg=bg)
             except Exception:
                 pass
 

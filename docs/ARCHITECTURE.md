@@ -298,9 +298,9 @@ boundary. Everything above it is safe Rust over `Result`/`Option`.
 ### 3.8 `input`
 - **Foreground mode (default)**: `SendInput` with **scancodes** (DirectInput
   style), not virtual-key codes — games frequently ignore VK-based injection.
-  Primitives: `key_down/key_up/press(hold_ms)`, `move_to(x, y)` (absolute,
-  with optional relative deltas for camera look), `click(button, x, y)`,
-  `wheel(delta)`.
+  Primitives: `key_down/key_up/press(hold_ms)`, `mouse_down/mouse_up`,
+  `move_to(x, y)` (absolute, with optional relative deltas for camera look),
+  `click(button, x, y)`, `wheel(delta)`.
 - **Background mode (`--bg`)**: `PostMessage`/`SendMessage` to the Roblox HWND.
   Documented limitations: keyboard events usually work; mouse movement for
   camera rotation is unreliable (Roblox consumes raw input for look). Use for
@@ -331,7 +331,8 @@ boundary. Everything above it is safe Rust over `Result`/`Option`.
 - `python/rbxkit.py` is a zero-dependency wrapper exposing `RbxClient`
   (`ping`, `reattach`, `tree`, `get`, `exists`, `project`, `workspace_parts`,
   `collision_groups`, `terrain_voxels`, `plan_path`, `shot`, `find_color`,
-  `find_template`, `key`, `key_down`, `key_up`, `release_all_keys`, `click`,
+  `find_template`, `key`, `key_down`, `key_up`, `release_all_keys`,
+  `mouse_down`, `mouse_up`, `release_all_mouse`, `click`,
   `click_target`, `move`, `wheel`, `wait`).
 
 ### 3.11 `world`, Rust planner (`nav.rs`) & steering template (`python/nav.py`)

@@ -14,7 +14,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
     MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
-    MOUSEINPUT, VIRTUAL_KEY,
+    MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
@@ -305,20 +305,16 @@ pub fn move_rel(dx: i32, dy: i32) -> Result<()> {
     send_inputs(&[inp])
 }
 
-/// Click `button` at desktop coordinates `(x, y)` in foreground mode.
-pub fn click(button: MouseButton, x: i32, y: i32, hold_ms: u64, jitter_ms: u64) -> Result<()> {
-    move_to(x, y)?;
-    // Give the client a frame to process the new cursor position, then nudge
-    // 1px relatively so Roblox's UI hover hit-test fires before button-down.
-    std::thread::sleep(Duration::from_millis(20));
-    move_rel(1, 0)?;
-    std::thread::sleep(Duration::from_millis(20));
-    let (down_flag, up_flag) = match button {
+fn mouse_button_flags(button: MouseButton) -> (MOUSE_EVENT_FLAGS, MOUSE_EVENT_FLAGS) {
+    match button {
         MouseButton::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
         MouseButton::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
         MouseButton::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
-    };
-    let mk = |flags| INPUT {
+    }
+}
+
+fn mouse_button_input(flags: MOUSE_EVENT_FLAGS) -> INPUT {
+    INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
             mi: MOUSEINPUT {
@@ -330,10 +326,37 @@ pub fn click(button: MouseButton, x: i32, y: i32, hold_ms: u64, jitter_ms: u64) 
                 dwExtraInfo: 0,
             },
         },
-    };
-    send_inputs(&[mk(down_flag)])?;
+    }
+}
+
+/// Move cursor to `(x, y)` and nudge 1px so Roblox UI hover hit-tests fire
+/// before a button-down event.
+pub(crate) fn hover_for_click(x: i32, y: i32) -> Result<()> {
+    move_to(x, y)?;
+    std::thread::sleep(Duration::from_millis(20));
+    move_rel(1, 0)?;
+    std::thread::sleep(Duration::from_millis(20));
+    Ok(())
+}
+
+/// Send a foreground mouse button-down event at the current cursor position.
+pub fn mouse_down(button: MouseButton) -> Result<()> {
+    let (down_flag, _) = mouse_button_flags(button);
+    send_inputs(&[mouse_button_input(down_flag)])
+}
+
+/// Send a foreground mouse button-up event at the current cursor position.
+pub fn mouse_up(button: MouseButton) -> Result<()> {
+    let (_, up_flag) = mouse_button_flags(button);
+    send_inputs(&[mouse_button_input(up_flag)])
+}
+
+/// Click `button` at desktop coordinates `(x, y)` in foreground mode.
+pub fn click(button: MouseButton, x: i32, y: i32, hold_ms: u64, jitter_ms: u64) -> Result<()> {
+    hover_for_click(x, y)?;
+    mouse_down(button)?;
     std::thread::sleep(jitter_delay(hold_ms.max(20), jitter_ms));
-    send_inputs(&[mk(up_flag)])
+    mouse_up(button)
 }
 
 /// Scroll the mouse wheel by `delta` (multiples of 120 = one notch).
@@ -403,6 +426,53 @@ pub fn bg_move(window: &WindowInfo, x: i32, y: i32) -> Result<()> {
     post_msg(window, WM_MOUSEMOVE, 0, pack_coords(cx, cy))
 }
 
+fn bg_mouse_button_msgs(button: MouseButton) -> (u32, u32, usize) {
+    match button {
+        MouseButton::Left => (WM_LBUTTONDOWN, WM_LBUTTONUP, 0x0001usize),
+        MouseButton::Right => (WM_RBUTTONDOWN, WM_RBUTTONUP, 0x0002usize),
+        MouseButton::Middle => (WM_MBUTTONDOWN, WM_MBUTTONUP, 0x0010usize),
+    }
+}
+
+/// Send a background mouse button-down event via `PostMessageW`.
+///
+/// When `pos` is `Some((x, y))` (desktop coordinates), posts `WM_MOUSEMOVE`
+/// followed by the button-down message at the corresponding client coordinates.
+/// When `pos` is `None`, posts the button-down message with `lparam = 0`.
+pub fn bg_mouse_down(
+    window: &WindowInfo,
+    button: MouseButton,
+    pos: Option<(i32, i32)>,
+) -> Result<()> {
+    let (down_msg, _, wparam) = bg_mouse_button_msgs(button);
+    let lp = match pos {
+        Some((x, y)) => {
+            let lp = pack_coords(x - window.client_left, y - window.client_top);
+            post_msg(window, WM_MOUSEMOVE, 0, lp)?;
+            lp
+        }
+        None => 0,
+    };
+    post_msg(window, down_msg, wparam, lp)
+}
+
+/// Send a background mouse button-up event via `PostMessageW`.
+///
+/// When `pos` is `Some((x, y))` (desktop coordinates), converts to client
+/// coordinates for the message `lparam`. When `None`, uses `lparam = 0`.
+pub fn bg_mouse_up(
+    window: &WindowInfo,
+    button: MouseButton,
+    pos: Option<(i32, i32)>,
+) -> Result<()> {
+    let (_, up_msg, _) = bg_mouse_button_msgs(button);
+    let lp = match pos {
+        Some((x, y)) => pack_coords(x - window.client_left, y - window.client_top),
+        None => 0,
+    };
+    post_msg(window, up_msg, 0, lp)
+}
+
 /// Send a background click via `PostMessageW` at desktop coordinates `(x, y)`.
 pub fn bg_click(
     window: &WindowInfo,
@@ -412,18 +482,9 @@ pub fn bg_click(
     hold_ms: u64,
     jitter_ms: u64,
 ) -> Result<()> {
-    let cx = x - window.client_left;
-    let cy = y - window.client_top;
-    let lp = pack_coords(cx, cy);
-    let (down_msg, up_msg, wparam) = match button {
-        MouseButton::Left => (WM_LBUTTONDOWN, WM_LBUTTONUP, 0x0001usize),
-        MouseButton::Right => (WM_RBUTTONDOWN, WM_RBUTTONUP, 0x0002usize),
-        MouseButton::Middle => (WM_MBUTTONDOWN, WM_MBUTTONUP, 0x0010usize),
-    };
-    post_msg(window, WM_MOUSEMOVE, 0, lp)?;
-    post_msg(window, down_msg, wparam, lp)?;
+    bg_mouse_down(window, button, Some((x, y)))?;
     std::thread::sleep(jitter_delay(hold_ms, jitter_ms));
-    post_msg(window, up_msg, 0, lp)
+    bg_mouse_up(window, button, Some((x, y)))
 }
 
 /// Send `WM_MOUSEWHEEL` to `window` (background mode).
