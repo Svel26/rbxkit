@@ -20,10 +20,13 @@ from rbxkit import RbxClient  # noqa: E402
 def main() -> int:
     parser = argparse.ArgumentParser(description="Walk local player using rbxkit 3-tier navigation.")
     parser.add_argument("target", nargs="+", help="DataModel path OR three floats X Y Z")
-    parser.add_argument("--mode", choices=["auto", "direct", "grid25d", "surface3d"], default="auto")
+    parser.add_argument("--mode", choices=["auto", "direct", "grid25d", "surface3d", "navmesh3d"], default="auto")
     parser.add_argument("--radius", type=float, default=160.0)
     parser.add_argument("--tolerance", type=float, default=3.5)
-    parser.add_argument("--debug-png", default=None, help="Optional Tier 2 debug PNG output path")
+    parser.add_argument("--double-jump", action="store_true", help="Allow double-jump ledges in navmesh3d")
+    parser.add_argument("--water-level", type=float, default=None, help="Fallback virtual water plane Y level")
+    parser.add_argument("--turn-camera", action="store_true", help="Smoothly RMB-drag camera toward waypoints")
+    parser.add_argument("--debug-png", default=None, help="Optional Tier 2/navmesh3d debug PNG output path")
     parser.add_argument("--plan-only", action="store_true", help="Snapshot & plan without sending input")
     args = parser.parse_args()
 
@@ -46,6 +49,10 @@ def main() -> int:
                 mode=args.mode,
                 radius=args.radius,
                 debug_png=args.debug_png,
+                allow_double_jump=args.double_jump,
+                water_level=args.water_level,
+                allow_partial=True,
+                max_window=140.0 if args.mode == "navmesh3d" else None,
             )
             wps = res.get("waypoints", [])
             print(
@@ -55,7 +62,7 @@ def main() -> int:
                 f"waypoints={len(wps)}"
             )
             for i, wp in enumerate(wps):
-                flags = [f for f in ("jump", "climb", "swim") if wp.get(f)]
+                flags = [f for f in ("jump", "doubleJump", "climb", "swim") if wp.get(f)]
                 tag = f" [{','.join(flags)}]" if flags else ""
                 print(f"  [{i}] ({wp['x']:.2f}, {wp['y']:.2f}, {wp['z']:.2f}){tag}")
             return 0 if res.get("found") else 1
@@ -66,6 +73,9 @@ def main() -> int:
             radius=args.radius,
             tolerance=args.tolerance,
             debug_png=args.debug_png,
+            allow_double_jump=args.double_jump,
+            water_level=args.water_level,
+            turn_camera=args.turn_camera,
         )
         print(f"Reached target: {reached}")
         return 0 if reached else 1

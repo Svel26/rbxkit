@@ -1482,7 +1482,10 @@
       "ChildAabbMax": "0x70",
       "ChildAabbMin": "0x60",
       "ChildMargin": "0x10",
+      "ChildNumVertexBlocks": "0x30",
+      "ChildNumVertices": "0x20",
       "ChildStride": "0x80",
+      "ChildVerticesPtr": "0x28",
       "ChildrenBegin": "0x30",
       "ChildrenEnd": "0x38",
       "Compound": "0x0",
@@ -2441,5 +2444,5 @@
       "UVMinBound": "0xD0"
     }
   },
-  "verifiedLive": "2026-12-29 \u2014 Verified live against rbxkit harness place on version-dad5a61e875c45b3. Carried over M1-M4 custom/Via offsets (BasePart Color/Primitive/CFrame/Rotation/Position/Anchored/CanCollide/Size/Material, Humanoid.Health=0x184, Player.Character=0x2D0, Player.Team=0x310, Player.UserId=0xB8 [overwrites dump 0xA0], Players.LocalPlayer=0x118, Camera CFrame/CameraType/FieldOfView, Workspace World=0x430/DistributedGameTime=0x4F0/FallenPartsDestroyHeight=World+0x28C, Value*.Value=0xA0, TextLabel.Text=0xA38). Added M5 offsets: Team.TeamColor=0xA0, Player.TeamColor=0x3EC, BillboardGui.Size=0x528, BasePart.CollisionGroupId=prim+0x1BD, Workspace.CollisionGroupTable=World+0x488 (Names=0x0 stride 0x20, Masks=0x400 stride 0x4), TriangleMeshPart.CollisionFidelity=0x239, MeshPart.MeshId=0x310, MeshPart.TextureID=0x340, BasePart.Geometry=prim+0x210 + MeshGeometry convex hull offsets, Terrain.SmoothGrid=0x278 + SmoothGrid MIP-0 voxel chunk offsets."
+  "verifiedLive": "2026-12-29 \u2014 Verified live against rbxkit harness place on version-dad5a61e875c45b3. Carried over M1-M4 custom/Via offsets (BasePart Color/Primitive/CFrame/Rotation/Position/Anchored/CanCollide/Size/Material, Humanoid.Health=0x184, Player.Character=0x2D0, Player.Team=0x310, Player.UserId=0xB8 [overwrites dump 0xA0], Players.LocalPlayer=0x118, Camera CFrame/CameraType/FieldOfView, Workspace World=0x430/DistributedGameTime=0x4F0/FallenPartsDestroyHeight=World+0x28C, Value*.Value=0xA0, TextLabel.Text=0xA38). Added M5 offsets: Team.TeamColor=0xA0, Player.TeamColor=0x3EC, BillboardGui.Size=0x528, BasePart.CollisionGroupId=prim+0x1BD, Workspace.CollisionGroupTable=World+0x488 (Names=0x0 stride 0x20, Masks=0x400 stride 0x4), TriangleMeshPart.CollisionFidelity=0x239, MeshPart.MeshId=0x310, MeshPart.TextureID=0x340, BasePart.Geometry=prim+0x210 + MeshGeometry convex hull offsets (incl. Havok FourVectors ChildNumVertices=0x20, ChildVerticesPtr=0x28, ChildNumVertexBlocks=0x30 verified live 2026-12-30), Terrain.SmoothGrid=0x278 + SmoothGrid MIP-0 voxel chunk offsets."
 }

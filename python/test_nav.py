@@ -282,6 +282,25 @@ class TestM5Geometry(unittest.TestCase):
         assert p_block is not None
         self.assertTrue(any(abs(wp.x) > 7.0 for wp in p_block))
 
+    def test_convex_hull_planes_ramp_and_empty_corner(self) -> None:
+        inv = 1.0 / math.sqrt(5.0)
+        ramp = make_part("HullRamp", (0, 3, 0), (12, 6, 8), cls="MeshPart")
+        ramp["collisionHulls"] = [
+            {
+                "min": {"x": -6, "y": -3, "z": -4},
+                "max": {"x": 6, "y": 3, "z": 4},
+                "planes": [[-inv, 2.0 * inv, 0.0, 0.0]],
+            }
+        ]
+        obb = nav.OBB.from_part_hulls(ramp)[0]
+        self.assertAlmostEqual(obb.top_y_at(-4.0, 0.0), 1.0, places=4)
+        self.assertAlmostEqual(obb.top_y_at(0.0, 0.0), 3.0, places=4)
+        self.assertAlmostEqual(obb.top_y_at(4.0, 0.0), 5.0, places=4)
+        # Empty air above low end of ramp (inside the AABB) must not intersect.
+        self.assertFalse(obb.sphere_intersects(-4.0, 5.0, 0.0, 1.0))
+        # Solid lower region must intersect.
+        self.assertTrue(obb.sphere_intersects(4.0, 1.0, 0.0, 1.0))
+
     def test_terrain_voxels_solid_and_water(self) -> None:
         floor = make_part("Floor", (0, -1, 0), (80, 2, 80))
         voxels = [
@@ -398,6 +417,291 @@ class TestM5Geometry(unittest.TestCase):
         ok = nav.Steerer.walk_to_direct(rbx, "Bot", wps[0], tolerance=3.5, timeout_s=2.0, poll_hz=50.0)
         self.assertTrue(ok)
         self.assertGreaterEqual(rbx.tick, 4)
+
+    def test_follow_path_keeps_keys_held_and_skips_overshot(self) -> None:
+        events: list[tuple[str, str]] = []
+
+        class FollowRbx:
+            def __init__(self) -> None:
+                self.pos = [0.0, 3.0, -6.0]  # Already overshot wp[0] (0,0,0) toward wp[1] (0,0,-20)
+
+            def get(self, path: str):
+                if path.endswith(".WalkSpeed"):
+                    return 36.0
+                if path.endswith(".Position"):
+                    self.pos[2] -= 4.0
+                    return {"x": self.pos[0], "y": self.pos[1], "z": self.pos[2]}
+                if path.endswith(".CFrame"):
+                    return {"rotation": {"m11": 1, "m12": 0, "m13": 0, "m21": 0, "m22": 1, "m23": 0, "m31": 0, "m32": 0, "m33": 1}}
+                return None
+
+            def key_down(self, k: str) -> None:
+                events.append(("down", k))
+
+            def key_up(self, k: str) -> None:
+                events.append(("up", k))
+
+            def key(self, k: str, hold_ms: int = 50, jitter_ms: int = 0) -> None:
+                events.append(("tap", k))
+
+        wps = [
+            nav.Waypoint(0.0, 0.0, 0.0),
+            nav.Waypoint(0.0, 0.0, -20.0),
+            nav.Waypoint(0.0, 0.0, -24.0),
+        ]
+        res = nav.Steerer.follow_path(
+            FollowRbx(),
+            "Bot",
+            wps,
+            goal=(0.0, 3.0, -24.0),
+            tolerance=4.0,
+            timeout_s=2.0,
+            poll_hz=50.0,
+        )
+        self.assertTrue(res.reached)
+        # Only one key_down("W") and one key_up("W") in finally -> zero stop-start stuttering!
+        self.assertEqual(events.count(("down", "W")), 1)
+        self.assertEqual(events.count(("up", "W")), 1)
+        self.assertNotIn(("down", "S"), events)
+
+    def test_follow_path_reports_blocked_point_on_stall(self) -> None:
+        class StuckRbx:
+            def get(self, path: str):
+                if path.endswith(".WalkSpeed"):
+                    return 16.0
+                if path.endswith(".Position"):
+                    return {"x": 0.0, "y": 3.0, "z": 0.0}
+                if path.endswith(".CFrame"):
+                    return {"rotation": {"m11": 1, "m12": 0, "m13": 0, "m21": 0, "m22": 1, "m23": 0, "m31": 0, "m32": 0, "m33": 1}}
+                return None
+
+            def key_down(self, k: str) -> None:
+                pass
+
+            def key_up(self, k: str) -> None:
+                pass
+
+            def key(self, k: str, hold_ms: int = 50, jitter_ms: int = 0) -> None:
+                pass
+
+        res = nav.Steerer.follow_path(
+            StuckRbx(),
+            "Bot",
+            [nav.Waypoint(20.0, 0.0, 0.0)],
+            timeout_s=2.5,
+            poll_hz=30.0,
+        )
+        self.assertFalse(res.reached)
+        self.assertIsNotNone(res.blocked_point)
+        assert res.blocked_point is not None
+        self.assertAlmostEqual(res.blocked_point[0], 2.5, places=2)
+
+    def test_plan_remote_deserializes_double_jump_and_rmb_turn(self) -> None:
+        events: list[tuple] = []
+
+        class MockRbx:
+            def plan_path(self, **kwargs):
+                return {
+                    "found": True,
+                    "mode": "navmesh3d",
+                    "waypoints": [{"x": 0.0, "y": 10.0, "z": 0.0, "doubleJump": True}],
+                }
+
+            def mouse_down(self, button: str = "left") -> None:
+                events.append(("down", button))
+
+            def move(self, x: int, y: int, relative: bool = False) -> None:
+                events.append(("move", x, y, relative))
+
+            def mouse_up(self, button: str = "left") -> None:
+                events.append(("up", button))
+
+        rbx = MockRbx()
+        wps = nav.Navigator(rbx, player_name="Bot").plan_remote((0.0, 10.0, 0.0), mode="navmesh3d", start=(0.0, 0.0, 0.0))
+        self.assertIsNotNone(wps)
+        assert wps is not None
+        self.assertTrue(wps[0].double_jump)
+
+        nav.turn_camera_rmb(rbx, 120, steps=4)
+        self.assertEqual(events[0], ("down", "right"))
+        self.assertEqual(events[-1], ("up", "right"))
+        self.assertEqual(sum(e[1] for e in events if e[0] == "move"), 120)
+
+    def test_turn_camera_rmb_anchors_in_negative_multimonitor_window(self) -> None:
+        events: list[tuple] = []
+
+        class MultiMonRbx:
+            def ping(self):
+                return {
+                    "window": {
+                        "clientLeft": -1920,
+                        "clientTop": 23,
+                        "clientWidth": 1920,
+                        "clientHeight": 1009,
+                    }
+                }
+
+            def mouse_down(self, button: str = "left", x=None, y=None) -> None:
+                events.append(("down", button, x, y))
+
+            def move(self, x: int, y: int, relative: bool = False) -> None:
+                events.append(("move", x, y, relative))
+
+            def mouse_up(self, button: str = "left") -> None:
+                events.append(("up", button))
+
+        nav.turn_camera_rmb(MultiMonRbx(), -155, steps=5, settle_s=0.0, step_delay_s=0.0)
+        self.assertEqual(events[0], ("down", "right", -960, 528))
+        self.assertEqual(events[-1], ("up", "right"))
+        moves = [e for e in events if e[0] == "move"]
+        self.assertTrue(all(e[3] is True for e in moves))
+        self.assertEqual(sum(e[1] for e in moves), -155)
+
+    def test_get_window_center_rejects_minimized_sentinel(self) -> None:
+        events: list[tuple] = []
+
+        class MinimizedThenRestoredRbx:
+            def __init__(self) -> None:
+                self.minimized = True
+
+            def ping(self):
+                if self.minimized:
+                    return {
+                        "window": {
+                            "clientLeft": -32000,
+                            "clientTop": -32000,
+                            "clientWidth": 160,
+                            "clientHeight": 28,
+                            "left": -32000,
+                            "top": -32000,
+                            "width": 160,
+                            "height": 28,
+                        }
+                    }
+                return {
+                    "window": {
+                        "clientLeft": -1920,
+                        "clientTop": 23,
+                        "clientWidth": 1920,
+                        "clientHeight": 1009,
+                    }
+                }
+
+            def mouse_down(self, button: str = "left", x=None, y=None) -> None:
+                events.append(("down", button, x, y))
+
+            def move(self, x: int, y: int, relative: bool = False) -> None:
+                events.append(("move", x, y, relative))
+
+            def mouse_up(self, button: str = "left") -> None:
+                events.append(("up", button))
+
+        rbx = MinimizedThenRestoredRbx()
+        # Minimized -> returns None, not cached, and RMB must NOT be pressed!
+        self.assertIsNone(nav._get_window_center(rbx))
+        nav.turn_camera_rmb(rbx, 100, steps=4, settle_s=0.0, step_delay_s=0.0)
+        self.assertFalse(any(e[0] == "down" for e in events))
+
+        # Restored -> returns live coordinates and anchors RMB properly!
+        rbx.minimized = False
+        self.assertEqual(nav._get_window_center(rbx), (-960, 528))
+        events.clear()
+        nav.turn_camera_rmb(rbx, 100, steps=4, settle_s=0.0, step_delay_s=0.0)
+        self.assertEqual(events[0], ("down", "right", -960, 528))
+        self.assertEqual(events[-1], ("up", "right"))
+
+    def test_follow_path_walks_to_exact_final_goal_past_snapped_waypoint(self) -> None:
+        # Final waypoint (5, 0, 31) is cell-snapped ~1.41 studs from goal (4, 0, 30).
+        # Player starts at (7.2, 3.0, 33.2): ~3.1 studs from snapped waypoint (<= 3.5),
+        # but ~4.5 studs from goal (> 3.5). Must keep walking straight to goal!
+        class SnappedGoalRbx:
+            def __init__(self) -> None:
+                self.x = 7.2
+                self.z = 33.2
+                self.keys: set[str] = set()
+
+            def get(self, path: str):
+                if path.endswith(".WalkSpeed"):
+                    return 16.0
+                if path.endswith(".Position"):
+                    if "W" in self.keys:
+                        self.z -= 0.6
+                    if "A" in self.keys:
+                        self.x -= 0.6
+                    return {"x": self.x, "y": 3.0, "z": self.z}
+                if path.endswith(".CFrame"):
+                    return {"rotation": {"m11": 1, "m12": 0, "m13": 0, "m21": 0, "m22": 1, "m23": 0, "m31": 0, "m32": 0, "m33": 1}}
+                return None
+
+            def key_down(self, k: str) -> None:
+                self.keys.add(k)
+
+            def key_up(self, k: str) -> None:
+                self.keys.discard(k)
+
+            def key(self, k: str, hold_ms: int = 50, jitter_ms: int = 0) -> None:
+                pass
+
+        res = nav.Steerer.follow_path(
+            SnappedGoalRbx(),
+            "Bot",
+            [nav.Waypoint(5.0, 0.0, 31.0)],
+            goal=(4.0, 0.0, 30.0),
+            tolerance=3.5,
+            cell_size=2.0,
+            timeout_s=2.0,
+            poll_hz=30.0,
+        )
+        self.assertTrue(res.reached)
+        self.assertFalse(res.reached_frontier)
+
+    def test_smooth_camera_controller_self_calibrates_and_turns_fast(self) -> None:
+        import math
+
+        events: list[tuple] = []
+        true_sens = -0.000440  # ~2273 px/rad (live Roblox/Blox Fruits sensitivity)
+
+        class SimCamRbx:
+            def __init__(self) -> None:
+                self.yaw = 0.0  # looking toward (0, -1)
+
+            def ping(self):
+                return {"window": {"clientLeft": 0, "clientTop": 0, "clientWidth": 1920, "clientHeight": 1080}}
+
+            def mouse_down(self, button: str = "left", x=None, y=None) -> None:
+                events.append(("down", button, x, y))
+
+            def move(self, dx: int, dy: int, relative: bool = False) -> None:
+                events.append(("move", dx, dy, relative))
+                self.yaw += dx * true_sens
+
+            def mouse_up(self, button: str = "left") -> None:
+                events.append(("up", button))
+
+            def rot(self):
+                # Forward = (-m13, -m33) = (sin(yaw), cos(yaw)) matching Roblox camera basis.
+                return {
+                    "m11": math.cos(self.yaw), "m12": 0.0, "m13": -math.sin(self.yaw),
+                    "m21": 0.0, "m22": 1.0, "m23": 0.0,
+                    "m31": math.sin(self.yaw), "m32": 0.0, "m33": -math.cos(self.yaw),
+                }
+
+        rbx = SimCamRbx()
+        # Reset shared gain to default 1600 so calibration is genuinely exercised.
+        nav.SmoothCameraController._shared_px_per_rad = 1600.0
+        ctrl = nav.SmoothCameraController(rbx)
+        target = (10.0, 0.0, 0.0)  # +pi/2 (90 deg right of forward)
+        t = 0.0
+        for _ in range(20):
+            ctrl.update(t, (0.0, 0.0, 0.0), target, rbx.rot())
+            t += 0.025
+        rem_err = nav.compute_yaw_error((0.0, 0.0, 0.0), target, rbx.rot())
+        self.assertLess(abs(rem_err), 0.08, f"too slow to converge: rem_err={rem_err:.3f}")
+        self.assertGreater(rem_err, -0.05, f"overshot target: rem_err={rem_err:.3f}")
+        self.assertAlmostEqual(ctrl.px_per_rad, 1.0 / abs(true_sens), delta=350.0)
+        ctrl.release()
+        self.assertEqual(events[0], ("down", "right", 960, 540))
+        self.assertEqual(events[-1], ("up", "right"))
 
 
 if __name__ == "__main__":

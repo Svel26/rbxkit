@@ -12,7 +12,9 @@
 //! - [`input`]: scancode `SendInput` / `--bg` `PostMessage` primitives (§3.8)
 //! - [`session`]: persistent NDJSON bridge for Python/external scripts
 //! - [`world`]: batch `BasePart`, `CollisionGroupTable`, and `Terrain` snapshots
-//! - [`nav`]: safe-Rust 3-tier path planner (`GridMap25D`, `SurfaceGraph3D`)
+//! - [`nav`]: safe-Rust 3-tier path planner (`GridMap25D`, `SurfaceGraph3D`, `VoxelNavMesh3D`)
+//! - [`navmesh3d`]: multi-layer 3D voxel NavMesh with fence anti-leak & 3D LOS smoothing
+//! - [`physics`]: real-time swept-capsule kinematic physics & MPC rollout predictor
 //! - [`time`]: timing helpers
 //!
 //! Win32 FFI `unsafe` is confined to `attach`, `memory`, `vision::capture`,
@@ -24,7 +26,9 @@ pub mod error;
 pub mod input;
 pub mod memory;
 pub mod nav;
+pub mod navmesh3d;
 pub mod offsets;
+pub mod physics;
 pub mod project;
 pub mod props;
 pub mod session;

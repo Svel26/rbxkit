@@ -293,9 +293,20 @@ fn m5_decoders_and_world_geometry() {
         .iter()
         .find(|p| p.path.ends_with("Arch_Box"))
         .expect("Arch_Box");
-    assert_eq!(arch_precise.collision_hulls.as_ref().unwrap().len(), 3);
-    assert_eq!(arch_hull.collision_hulls.as_ref().unwrap().len(), 1);
+    let arch_precise_hulls = arch_precise.collision_hulls.as_ref().unwrap();
+    let arch_hull_hulls = arch_hull.collision_hulls.as_ref().unwrap();
+    assert_eq!(arch_precise_hulls.len(), 3);
+    assert_eq!(arch_hull_hulls.len(), 1);
     assert!(arch_box.collision_hulls.is_none());
+    // Arch_Hull is an exact axis-aligned box -> no extra half-space planes.
+    assert!(arch_hull_hulls[0].planes.is_none());
+    // Arch_Precise splits into 3 mitered trapezoid hulls -> non-empty planes on each.
+    for (i, h) in arch_precise_hulls.iter().enumerate() {
+        assert!(
+            h.planes.as_ref().is_some_and(|p| !p.is_empty()),
+            "expected convex hull planes on Arch_Precise child[{i}]"
+        );
+    }
 
     // Terrain SmoothGrid voxels (Rock, Grass, Sand, Water)
     let voxels = world::collect_terrain_voxels(

@@ -63,6 +63,33 @@ class MouseHoldTests(unittest.TestCase):
         client.close()
         self.assertEqual(calls, [("mouse_up", {"button": "right", "x": None, "y": None, "bg": False})])
 
+    def test_predict_move_omits_walk_speed_unless_explicit(self) -> None:
+        client, calls = self._make_client()
+        client.predict_move([1.0, 2.0, 3.0])
+        self.assertEqual(calls[-1][0], "predict_move")
+        self.assertIsNone(calls[-1][1]["walk_speed"])
+        client.predict_move([1.0, 2.0, 3.0], walk_speed=24.5)
+        self.assertEqual(calls[-1][1]["walk_speed"], 24.5)
+
+    def test_plan_path_forwards_generic_nav_options(self) -> None:
+        client, calls = self._make_client()
+        client.plan_path(
+            goal=(10.0, 2.0, -30.0),
+            mode="navmesh3d",
+            allow_partial=True,
+            allow_double_jump=True,
+            water_level=0.0,
+            max_window=140.0,
+            blocked_points=[(5.0, 0.0, -10.0)],
+        )
+        cmd, kw = calls[-1]
+        self.assertEqual(cmd, "plan_path")
+        self.assertTrue(kw["allow_partial"])
+        self.assertTrue(kw["allow_double_jump"])
+        self.assertEqual(kw["water_level"], 0.0)
+        self.assertEqual(kw["max_window"], 140.0)
+        self.assertEqual(kw["blocked_points"], [[5.0, 0.0, -10.0]])
+
 
 if __name__ == "__main__":
     unittest.main()

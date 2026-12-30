@@ -21,11 +21,13 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, Process32FirstW, Process32NextW,
     MODULEENTRY32W, PROCESSENTRY32W, TH32CS_SNAPMODULE, TH32CS_SNAPPROCESS,
 };
-use windows::Win32::System::Threading::{OpenProcess, PROCESS_VM_READ};
+use windows::Win32::System::Threading::{
+    AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_VM_READ,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetClientRect, GetForegroundWindow, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    SetForegroundWindow, ShowWindow, SW_RESTORE,
+    BringWindowToTop, EnumWindows, GetClassNameW, GetClientRect, GetForegroundWindow,
+    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
 };
 
 use crate::error::{Error, Result};
@@ -117,14 +119,46 @@ pub fn focus_window(window: &WindowInfo) -> Result<()> {
     unsafe {
         if IsIconic(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            let _ = ShowWindow(hwnd, SW_SHOW);
         }
-        if !SetForegroundWindow(hwnd).as_bool() {
-            return Err(Error::Win32 {
-                message: "SetForegroundWindow returned false".to_string(),
-            });
+        if SetForegroundWindow(hwnd).as_bool() || GetForegroundWindow() == hwnd {
+            return Ok(());
         }
+
+        // Standard Win32 fallback when invoked from a non-foreground shell/IDE.
+        let cur_tid = GetCurrentThreadId();
+        let fg_hwnd = GetForegroundWindow();
+        let fg_tid = if !fg_hwnd.0.is_null() {
+            GetWindowThreadProcessId(fg_hwnd, None)
+        } else {
+            0
+        };
+        let target_tid = GetWindowThreadProcessId(hwnd, None);
+        let attached_fg =
+            fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+        let attached_target = target_tid != 0
+            && target_tid != cur_tid
+            && target_tid != fg_tid
+            && AttachThreadInput(cur_tid, target_tid, true).as_bool();
+
+        let _ = BringWindowToTop(hwnd);
+        let set_ok = SetForegroundWindow(hwnd).as_bool();
+
+        if attached_target {
+            let _ = AttachThreadInput(cur_tid, target_tid, false);
+        }
+        if attached_fg {
+            let _ = AttachThreadInput(cur_tid, fg_tid, false);
+        }
+
+        if set_ok || GetForegroundWindow() == hwnd {
+            return Ok(());
+        }
+        Err(Error::Win32 {
+            message: "SetForegroundWindow returned false".to_string(),
+        })
     }
-    Ok(())
 }
 
 /// A successful attach: live read-only handle + client identification.
@@ -429,6 +463,63 @@ unsafe extern "system" fn window_enum_proc(
         scan.best = Some((area, info));
     }
     TRUE
+}
+
+/// Re-query the live screen/client rectangles for an existing [`WindowInfo`].
+///
+/// Returns `None` if the HWND is no longer valid or has zero/negative area.
+pub fn refresh_window(window: &WindowInfo) -> Option<WindowInfo> {
+    let hwnd = window.hwnd();
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    // SAFETY: pure Win32 queries on a previously enumerated HWND; errors are
+    // handled cleanly by returning `None`.
+    if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
+        return None;
+    }
+    let area = i64::from(rect.right - rect.left) * i64::from(rect.bottom - rect.top);
+    if area <= 0 {
+        return None;
+    }
+    let mut crect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let mut origin = POINT { x: 0, y: 0 };
+    let (client_left, client_top, client_right, client_bottom) =
+        if unsafe { GetClientRect(hwnd, &mut crect) }.is_ok()
+            && unsafe { ClientToScreen(hwnd, &mut origin) }.as_bool()
+            && crect.right > crect.left
+            && crect.bottom > crect.top
+        {
+            (
+                origin.x,
+                origin.y,
+                origin.x + (crect.right - crect.left),
+                origin.y + (crect.bottom - crect.top),
+            )
+        } else {
+            (rect.left, rect.top, rect.right, rect.bottom)
+        };
+    Some(WindowInfo {
+        hwnd: window.hwnd,
+        title: window.title.clone(),
+        class_name: window.class_name.clone(),
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+        client_left,
+        client_top,
+        client_right,
+        client_bottom,
+    })
 }
 
 /// The largest visible top-level window of `pid` (the game window).

@@ -19,6 +19,7 @@ import heapq
 import math
 import struct
 import time
+import weakref
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,9 +34,20 @@ class Waypoint:
     y: float
     z: float
     jump: bool = False
+    double_jump: bool = False
     climb: bool = False
     swim: bool = False
     platform: str | None = None
+
+
+@dataclass(frozen=True)
+class FollowResult:
+    """Outcome returned by `Steerer.follow_path`."""
+
+    reached: bool
+    reached_frontier: bool = False
+    blocked_point: tuple[float, float, float] | None = None
+    waypoints_reached: int = 0
 
 
 def groups_collide(
@@ -155,6 +167,7 @@ class OBB:
         "aabb_max_x",
         "aabb_max_y",
         "aabb_max_z",
+        "planes",
     )
 
     def __init__(
@@ -166,6 +179,7 @@ class OBB:
         can_collide: bool | None = True,
         transparency: float = 0.0,
         path: str = "",
+        planes: list[tuple[float, float, float, float]] | None = None,
     ) -> None:
         self.path = path
         self.class_name = class_name
@@ -178,6 +192,7 @@ class OBB:
         self.hz = max(0.0, float(size[2]) * 0.5)
         self.can_collide = can_collide
         self.transparency = float(transparency)
+        self.planes = planes
 
         m11, m12, m13, m21, m22, m23, m31, m32, m33 = self.rot
         ax = abs(m11) * self.hx + abs(m12) * self.hy + abs(m13) * self.hz
@@ -236,6 +251,18 @@ class OBB:
             wcx = px + m11 * lcx + m12 * lcy + m13 * lcz
             wcy = py + m21 * lcx + m22 * lcy + m23 * lcz
             wcz = pz + m31 * lcx + m32 * lcy + m33 * lcz
+            raw_planes = hull.get("planes")
+            shifted_planes: list[tuple[float, float, float, float]] | None = None
+            if raw_planes:
+                shifted_planes = [
+                    (
+                        float(pl[0]),
+                        float(pl[1]),
+                        float(pl[2]),
+                        float(pl[3]) - (float(pl[0]) * lcx + float(pl[1]) * lcy + float(pl[2]) * lcz),
+                    )
+                    for pl in raw_planes
+                ]
             out.append(
                 cls(
                     center=(wcx, wcy, wcz),
@@ -245,6 +272,7 @@ class OBB:
                     can_collide=cc,
                     transparency=tr,
                     path=f"{path}#hull{idx}",
+                    planes=shifted_planes,
                 )
             )
         return out if out else [cls.from_part(part)]
@@ -293,8 +321,8 @@ class OBB:
             return None
 
         m22 = self.rot[4]
-        # Fast path for upright parts (covers ~95% of world geometry).
-        if abs(m22) > 0.999:
+        # Fast path for upright parts without convex half-space planes (covers ~95% of world geometry).
+        if abs(m22) > 0.999 and not self.planes:
             lx, _, lz = self.world_to_local(x, self.cy, z)
             if abs(lx) > self.hx + eps or abs(lz) > self.hz + eps:
                 return None
@@ -340,6 +368,22 @@ class OBB:
                 if t_min > t_max:
                     return None
 
+        if self.planes:
+            for nx, ny, nz, d in self.planes:
+                c0 = nx * l0x + ny * l0y + nz * l0z - d
+                cd = nx * dx + ny * dy + nz * dz
+                if abs(cd) < 1e-9:
+                    if c0 > eps:
+                        return None
+                else:
+                    t_plane = -c0 / cd
+                    if cd > 0.0:
+                        t_max = min(t_max, t_plane)
+                    else:
+                        t_min = max(t_min, t_plane)
+                    if t_min > t_max + eps:
+                        return None
+
         return self.cy + t_max
 
     def sphere_intersects(self, x: float, y: float, z: float, radius: float) -> bool:
@@ -370,6 +414,10 @@ class OBB:
             signed = (self.hz * ly - self.hy * lz) / nlen
             if signed > radius:
                 return False
+        if self.planes:
+            for nx, ny, nz, d in self.planes:
+                if nx * lx + ny * ly + nz * lz - d > radius:
+                    return False
         return True
 
     def blocks_capsule(
@@ -491,6 +539,364 @@ def compute_move_keys(
     return keys
 
 
+def resolve_character_path(rbx: Any, player_name: str | None = None) -> str:
+    """Resolve the DataModel path of a player's Character model.
+
+    Prefers `Players.<name>.Character` (or `Players.LocalPlayer.Character`),
+    which handles games that parent characters under custom folders such as
+    `Workspace.Characters.<name>`. Falls back to `Workspace.<name>` only when
+    the `Character` offset is unavailable or null.
+    """
+    query = f"Players.{player_name}.Character" if player_name else "Players.LocalPlayer.Character"
+    try:
+        ref = rbx.get(query)
+        if isinstance(ref, dict):
+            path = ref.get("path")
+            if isinstance(path, str) and path:
+                return path
+    except Exception:
+        pass
+    if player_name:
+        return f"Workspace.{player_name}"
+    raise RuntimeError("could not resolve character path (pass player_name or char_path)")
+
+
+def _camera_yaw(cam_rot: dict[str, float] | list[float] | tuple[float, ...]) -> float:
+    _m11, _m12, m13, _m21, _m22, _m23, _m31, _m32, m33 = _rot_dict_to_list(cam_rot)
+    return math.atan2(-m13, -m33)
+
+
+def compute_yaw_error(
+    pos: tuple[float, float, float] | dict[str, float] | list[float],
+    target: Waypoint | tuple[float, float, float] | dict[str, float],
+    cam_rot: dict[str, float] | list[float] | tuple[float, ...],
+) -> float:
+    """Return signed yaw angle (radians in `[-pi, pi]`) from camera forward to `target`."""
+    px, _, pz = _pos_to_tuple(pos)
+    tx, _, tz = _pos_to_tuple(target)
+    dx = tx - px
+    dz = tz - pz
+    if math.hypot(dx, dz) < 1e-6:
+        return 0.0
+    cam_yaw = _camera_yaw(cam_rot)
+    target_yaw = math.atan2(dx, dz)
+    return (target_yaw - cam_yaw + math.pi) % (2.0 * math.pi) - math.pi
+
+
+class SmoothCameraController:
+    """Non-blocking, self-calibrating RMB camera steering controller.
+
+    Estimates Roblox's live `px_per_rad` sensitivity online via EMA so turns run
+    at natural human angular velocity (~430 deg/s peak) with smooth exponential
+    ease-out and zero overshoot across any DPI/sensitivity setting.
+    """
+
+    _shared_px_per_rad: float = 1600.0
+
+    def __init__(
+        self,
+        rbx: Any,
+        *,
+        engage_rad: float = 0.14,
+        release_rad: float = 0.05,
+        release_hold_s: float = 0.70,
+        kp_omega: float = 7.5,
+        max_omega: float = 7.5,
+        max_step_px: int = 380,
+        settle_s: float = 0.025,
+    ) -> None:
+        self.rbx = rbx
+        self.engage_rad = float(engage_rad)
+        self.release_rad = float(release_rad)
+        self.release_hold_s = float(release_hold_s)
+        self.kp_omega = float(kp_omega)
+        self.max_omega = float(max_omega)
+        self.max_step_px = int(max_step_px)
+        self.settle_s = float(settle_s)
+        self.px_per_rad: float = SmoothCameraController._shared_px_per_rad
+        self.rmb_held = False
+        self._lock_until = 0.0
+        self._aligned_since: float | None = None
+        self._last_tick_t: float | None = None
+        self._last_step_dx: int = 0
+        self._last_cam_yaw: float | None = None
+
+    def update(
+        self,
+        now: float,
+        pos: tuple[float, float, float] | dict[str, float] | list[float],
+        target: Waypoint | tuple[float, float, float] | dict[str, float],
+        cam_rot: dict[str, float] | list[float] | tuple[float, ...],
+    ) -> bool:
+        """Advance camera steering one frame. Returns True while actively turning."""
+        if not (hasattr(self.rbx, "mouse_down") and hasattr(self.rbx, "mouse_up")):
+            return False
+
+        yaw_err = compute_yaw_error(pos, target, cam_rot)
+        cam_yaw = _camera_yaw(cam_rot)
+        abs_err = abs(yaw_err)
+
+        # Online sensitivity calibration from the previous emitted delta.
+        if (
+            self.rmb_held
+            and self._last_step_dx != 0
+            and self._last_cam_yaw is not None
+            and now >= self._lock_until
+        ):
+            actual_dyaw = (cam_yaw - self._last_cam_yaw + math.pi) % (2.0 * math.pi) - math.pi
+            if (
+                abs(self._last_step_dx) >= 20
+                and abs(actual_dyaw) >= 0.012
+                and self._last_step_dx * actual_dyaw < 0
+            ):
+                measured = abs(self._last_step_dx / actual_dyaw)
+                measured = max(180.0, min(6000.0, measured))
+                self.px_per_rad = 0.65 * self.px_per_rad + 0.35 * measured
+                SmoothCameraController._shared_px_per_rad = self.px_per_rad
+            self._last_step_dx = 0
+
+        if not self.rmb_held:
+            if abs_err <= self.engage_rad:
+                return False
+            has_ping = hasattr(self.rbx, "ping")
+            pos_c = _get_window_center(self.rbx) if has_ping else None
+            if pos_c is None and has_ping:
+                try:
+                    self.rbx.move(0, 0, relative=True)
+                except Exception:
+                    pass
+                pos_c = _get_window_center(self.rbx)
+                if pos_c is None:
+                    return False
+            if pos_c is not None:
+                self.rbx.mouse_down("right", x=pos_c[0], y=pos_c[1])
+            else:
+                self.rbx.mouse_down("right")
+            self.rmb_held = True
+            self._lock_until = now + self.settle_s
+            self._aligned_since = None
+            self._last_tick_t = now
+            self._last_step_dx = 0
+            self._last_cam_yaw = cam_yaw
+            return True
+
+        # Keep RMB held smoothly across curves; release only after staying aligned.
+        if abs_err < self.release_rad:
+            self._last_tick_t = now
+            self._last_cam_yaw = cam_yaw
+            self._last_step_dx = 0
+            if self._aligned_since is None:
+                self._aligned_since = now
+            elif (now - self._aligned_since) >= self.release_hold_s:
+                self.release()
+                return False
+            return True
+
+        self._aligned_since = None
+        if now < self._lock_until:
+            self._last_tick_t = now
+            self._last_cam_yaw = cam_yaw
+            return True
+
+        dt = max(0.014, min(0.06, now - (self._last_tick_t if self._last_tick_t is not None else now - 0.02)))
+        self._last_tick_t = now
+        omega = max(-self.max_omega, min(self.max_omega, yaw_err * self.kp_omega))
+        max_dyaw = abs_err * 0.72
+        desired_dyaw = max(-max_dyaw, min(max_dyaw, omega * dt))
+        step_dx = int(max(-self.max_step_px, min(self.max_step_px, round(-desired_dyaw * self.px_per_rad))))
+        if step_dx != 0:
+            if abs(step_dx) > 140:
+                s1 = step_dx // 2
+                s2 = step_dx - s1
+                self.rbx.move(s1, 0, relative=True)
+                time.sleep(0.004)
+                self.rbx.move(s2, 0, relative=True)
+            else:
+                self.rbx.move(step_dx, 0, relative=True)
+        self._last_step_dx = step_dx
+        self._last_cam_yaw = cam_yaw
+        return True
+
+    def release(self) -> None:
+        if self.rmb_held:
+            self.rmb_held = False
+            self._aligned_since = None
+            self._last_step_dx = 0
+            self._last_cam_yaw = None
+            self._last_tick_t = None
+            try:
+                self.rbx.mouse_up("right")
+            except Exception:
+                pass
+
+
+_window_centers: "weakref.WeakKeyDictionary[Any, tuple[tuple[int, int], float]]" = weakref.WeakKeyDictionary()
+_WINDOW_CENTER_TTL_S = 2.0
+
+
+def _valid_window_rect(left: Any, top: Any, width: Any, height: Any) -> bool:
+    return (
+        all(isinstance(v, (int, float)) for v in (left, top, width, height))
+        and width >= 100
+        and height >= 100
+        and left > -20000
+        and top > -20000
+    )
+
+
+def _get_window_center(rbx: Any) -> tuple[int, int] | None:
+    """Return the screen-space center of the Roblox client window (short-TTL cached).
+
+    Rejects Windows minimized sentinel coordinates (e.g. `(-32000, -32000)`) and
+    tiny/degenerate rects without caching them.
+    """
+    now = time.monotonic()
+    try:
+        cached = _window_centers.get(rbx)
+        if cached is not None and (now - cached[1]) < _WINDOW_CENTER_TTL_S:
+            return cached[0]
+    except TypeError:
+        pass
+    if not hasattr(rbx, "ping"):
+        return None
+    try:
+        info = rbx.ping()
+        win = info.get("window") if isinstance(info, dict) else None
+        if not isinstance(win, dict):
+            return None
+        cl, ct, cw, ch = win.get("clientLeft"), win.get("clientTop"), win.get("clientWidth"), win.get("clientHeight")
+        if _valid_window_rect(cl, ct, cw, ch):
+            center = (int(round(cl + cw * 0.5)), int(round(ct + ch * 0.5)))
+        else:
+            l, t, w, h = win.get("left"), win.get("top"), win.get("width"), win.get("height")
+            if _valid_window_rect(l, t, w, h):
+                center = (int(round(l + w * 0.5)), int(round(t + h * 0.5)))
+            else:
+                return None
+        try:
+            _window_centers[rbx] = (center, now)
+        except TypeError:
+            pass
+        return center
+    except Exception:
+        return None
+
+
+def turn_camera_rmb(
+    rbx: Any,
+    dx_px: int,
+    *,
+    steps: int = 6,
+    anchor: tuple[int, int] | None = None,
+    settle_s: float = 0.035,
+    step_delay_s: float = 0.010,
+) -> None:
+    """Rotate Roblox's third-person camera using a smooth right-mouse drag.
+
+    Anchors the right-click inside the Roblox client window (supporting negative
+    multi-monitor coordinates) and waits briefly so cursor-lock engages before
+    emitting relative deltas. Never right-clicks outside Roblox if the window
+    is minimized/invalid. Falls back to bare relative `rbx.move` when
+    `mouse_down`/`mouse_up` are absent (e.g. mocks).
+    """
+    total = int(round(dx_px))
+    if total == 0:
+        return
+    n = max(1, int(steps))
+    if not (hasattr(rbx, "mouse_down") and hasattr(rbx, "mouse_up")):
+        rbx.move(total, 0, relative=True)
+        return
+    pos = anchor
+    if pos is None and hasattr(rbx, "ping"):
+        pos = _get_window_center(rbx)
+        if pos is None:
+            # Give the session one chance to restore/focus Roblox, then re-query.
+            try:
+                rbx.move(0, 0, relative=True)
+            except Exception:
+                pass
+            pos = _get_window_center(rbx)
+            if pos is None:
+                return
+    base = total // n
+    rem = total - base * n
+    try:
+        if pos is not None:
+            rbx.mouse_down("right", x=pos[0], y=pos[1])
+        else:
+            rbx.mouse_down("right")
+        if settle_s > 0:
+            time.sleep(settle_s)
+        for i in range(n):
+            step = base + (1 if i < rem else 0) if rem > 0 else base + (-1 if i < -rem else 0)
+            if step != 0:
+                rbx.move(step, 0, relative=True)
+            if step_delay_s > 0:
+                time.sleep(step_delay_s)
+        if step_delay_s > 0:
+            time.sleep(0.015)
+    finally:
+        rbx.mouse_up("right")
+
+
+def _do_double_jump(rbx: Any) -> None:
+    rbx.key("Space", hold_ms=55, jitter_ms=10)
+    time.sleep(0.20)
+    rbx.key("Space", hold_ms=55, jitter_ms=10)
+
+
+def _lookahead_point(
+    px: float,
+    pz: float,
+    waypoints: list[Waypoint],
+    wp_idx: int,
+    lookahead: float = 10.0,
+) -> tuple[float, float, float]:
+    """Return a pure-pursuit point `lookahead` studs ahead along the remaining path."""
+    if not waypoints:
+        return (px, 0.0, pz)
+    idx = max(0, min(wp_idx, len(waypoints) - 1))
+    rem = max(0.5, float(lookahead))
+    cx, cz = px, pz
+    for i in range(idx, len(waypoints)):
+        wp = waypoints[i]
+        dx = wp.x - cx
+        dz = wp.z - cz
+        seg = math.hypot(dx, dz)
+        if seg >= rem and seg > 1e-6:
+            t = rem / seg
+            return (cx + dx * t, wp.y, cz + dz * t)
+        rem -= seg
+        cx, cz = wp.x, wp.z
+    last = waypoints[-1]
+    return (last.x, last.y, last.z)
+
+
+def _waypoint_passed(
+    px: float,
+    py: float,
+    pz: float,
+    wp: Waypoint,
+    nxt: Waypoint,
+) -> bool:
+    if wp.jump or wp.double_jump or wp.climb or nxt.jump or nxt.double_jump:
+        return False
+    y_ok = abs((py - 3.0) - wp.y) <= 5.5 or abs(py - wp.y) <= 6.5
+    if not y_ok:
+        return False
+    wp_dist = math.hypot(wp.x - px, wp.z - pz)
+    if wp_dist > 14.0:
+        return False
+    seg_x = nxt.x - wp.x
+    seg_z = nxt.z - wp.z
+    rel_x = px - wp.x
+    rel_z = pz - wp.z
+    dot = seg_x * rel_x + seg_z * rel_z
+    nxt_dist = math.hypot(nxt.x - px, nxt.z - pz)
+    seg_len = math.hypot(seg_x, seg_z)
+    return dot > 0.0 and nxt_dist < seg_len + 2.0
+
+
 class Steerer:
     """Tier 1 reactive WASD + jump controller over an `RbxClient` session."""
 
@@ -504,10 +910,13 @@ class Steerer:
         turn_camera: bool = False,
         jump_on_stuck: bool = True,
         poll_hz: float = 35.0,
+        char_path: str | None = None,
+        y_tolerance: float | None = None,
     ) -> bool:
         """Steer directly toward `target`, returning True if reached within `tolerance`."""
         wp = target if isinstance(target, Waypoint) else Waypoint(*target)
-        hrp_path = f"Workspace.{player_name}.HumanoidRootPart.Position"
+        cpath = char_path or resolve_character_path(rbx, player_name)
+        hrp_path = f"{cpath}.HumanoidRootPart.Position"
         cam_path = "Workspace.CurrentCamera.CFrame"
         period = 1.0 / max(5.0, poll_hz)
 
@@ -515,8 +924,9 @@ class Steerer:
         t_start = time.monotonic()
         last_check_t = t_start
         last_check_pos: tuple[float, float, float] | None = None
+        last_cam_t = 0.0
         strafe_sign = 1
-        pending_jump = wp.jump
+        pending_jump = wp.jump or wp.double_jump
 
         def sync_keys(desired: set[str]) -> None:
             for k in list(held - desired):
@@ -543,7 +953,14 @@ class Steerer:
                         plat_y = float(plat_pos["y"]) + 0.5
                         plat_z = float(plat_pos["z"])
                         plat_dist = math.hypot(plat_x - px, plat_z - pz)
-                        goal_wp = Waypoint(plat_x, plat_y, plat_z, jump=wp.jump, platform=wp.platform)
+                        goal_wp = Waypoint(
+                            plat_x,
+                            plat_y,
+                            plat_z,
+                            jump=wp.jump,
+                            double_jump=wp.double_jump,
+                            platform=wp.platform,
+                        )
                         # If the moving platform temporarily swung too far to jump, wait in place.
                         if plat_dist > 8.5:
                             sync_keys(set())
@@ -553,26 +970,27 @@ class Steerer:
                             continue
                 hdist = math.hypot(goal_wp.x - px, goal_wp.z - pz)
                 if goal_wp.climb:
-                    if hdist <= tolerance and abs(py - goal_wp.y) <= 2.5:
+                    if hdist <= tolerance and abs(py - goal_wp.y) <= (y_tolerance or 2.5):
+                        return True
+                elif y_tolerance is not None:
+                    if hdist <= tolerance and abs(py - goal_wp.y) <= y_tolerance:
                         return True
                 elif hdist <= tolerance:
                     return True
 
-                if pending_jump and not goal_wp.climb:
+                if pending_jump and not goal_wp.climb and hdist <= 6.5:
                     pending_jump = False
-                    rbx.key("Space", hold_ms=45, jitter_ms=10)
+                    if goal_wp.double_jump:
+                        _do_double_jump(rbx)
+                    else:
+                        rbx.key("Space", hold_ms=55, jitter_ms=10)
 
-                if turn_camera:
-                    # Gentle horizontal look nudge toward target if requested.
-                    m11, _, m13, _, _, _, m31, _, m33 = _rot_dict_to_list(cf["rotation"])
-                    fx, fz = -m13, -m33
-                    rx, rz = m11, m31
-                    tx_n = (goal_wp.x - px) / max(hdist, 1e-6)
-                    tz_n = (goal_wp.z - pz) / max(hdist, 1e-6)
-                    cross = fx * tz_n - fz * tx_n
-                    dot = tx_n * rx + tz_n * rz
-                    if abs(dot) > 0.35 or (fx * tx_n + fz * tz_n) < 0.0:
-                        rbx.move(int(max(-40, min(40, cross * 35))), 0, relative=True)
+                if turn_camera and (t_loop - last_cam_t) >= 0.12:
+                    yaw_err = compute_yaw_error((px, py, pz), goal_wp, cf["rotation"])
+                    if abs(yaw_err) > 0.35:
+                        last_cam_t = t_loop
+                        dx_px = int(max(-300, min(300, round(-yaw_err * 350.0))))
+                        turn_camera_rmb(rbx, dx_px, steps=5)
 
                 desired = compute_move_keys((px, py, pz), goal_wp, cf["rotation"])
                 sync_keys(desired)
@@ -599,6 +1017,305 @@ class Steerer:
                     time.sleep(period - elapsed)
             return False
         finally:
+            for k in list(held):
+                try:
+                    rbx.key_up(k)
+                except Exception:
+                    pass
+            held.clear()
+
+    @staticmethod
+    def follow_path(
+        rbx: Any,
+        player_name: str,
+        waypoints: list[Waypoint],
+        *,
+        goal: tuple[float, float, float] | None = None,
+        tolerance: float = 3.5,
+        y_tolerance: float | None = None,
+        cell_size: float = 2.0,
+        timeout_s: float = 20.0,
+        turn_camera: bool = False,
+        jump_on_stuck: bool = True,
+        poll_hz: float = 30.0,
+        char_path: str | None = None,
+    ) -> FollowResult:
+        """Follow a full waypoint route with ONE persistent WASD key state.
+
+        Scales intermediate tolerances with live `Humanoid.WalkSpeed`, advances
+        past overshot waypoints, triggers single/double jumps near takeoff ledges,
+        and reports a `blocked_point` when stalled so callers can replan around it.
+        """
+        if not waypoints:
+            return FollowResult(reached=False, waypoints_reached=0)
+
+        cpath = char_path or resolve_character_path(rbx, player_name)
+        hrp_path = f"{cpath}.HumanoidRootPart.Position"
+        cam_path = "Workspace.CurrentCamera.CFrame"
+        final_goal = goal if goal is not None else (waypoints[-1].x, waypoints[-1].y, waypoints[-1].z)
+        eff_y_tol = max(6.5, tolerance) if y_tolerance is None else float(y_tolerance)
+
+        walk_speed = 16.0
+        try:
+            ws = rbx.get(f"{cpath}.Humanoid.WalkSpeed")
+            if isinstance(ws, (int, float)) and ws > 1.0:
+                walk_speed = float(ws)
+        except Exception:
+            pass
+        base_wp_tol = max(3.5, min(7.0, walk_speed * 0.16), cell_size * 2.2)
+
+        period = 1.0 / max(5.0, poll_hz)
+        deadline = time.monotonic() + max(0.25, timeout_s)
+        held: set[str] = set()
+        wp_idx = 0
+        jumped_wp: set[int] = set()
+        last_check_t = time.monotonic()
+        last_check_pos: tuple[float, float, float] | None = None
+        last_jump_t = 0.0
+        last_climb_latch_t = 0.0
+        stall_count = 0
+        cam_ctrl = SmoothCameraController(rbx)
+
+        def sync_keys(desired: set[str]) -> None:
+            for k in list(held - desired):
+                rbx.key_up(k)
+                held.remove(k)
+            for k in desired - held:
+                rbx.key_down(k)
+                held.add(k)
+
+        def release_rmb() -> None:
+            cam_ctrl.release()
+
+        try:
+            while time.monotonic() < deadline:
+                t_loop = time.monotonic()
+                pos = rbx.get(hrp_path)
+                cf = rbx.get(cam_path)
+                if not pos or not cf:
+                    time.sleep(period)
+                    continue
+                px, py, pz = float(pos["x"]), float(pos["y"]), float(pos["z"])
+
+                goal_hdist = math.hypot(final_goal[0] - px, final_goal[2] - pz)
+                goal_dy = abs(final_goal[1] - py)
+                if goal_hdist <= tolerance and goal_dy <= eff_y_tol:
+                    return FollowResult(reached=True, waypoints_reached=len(waypoints))
+
+                # Advance past reached or overshot intermediate waypoints.
+                n_wps = len(waypoints)
+                while wp_idx < n_wps - 1:
+                    wp = waypoints[wp_idx]
+                    nxt = waypoints[wp_idx + 1]
+                    next_is_jump = nxt.jump or nxt.double_jump
+                    eff_tol = 3.0 if next_is_jump else (2.6 if wp.climb else base_wp_tol)
+                    hdist = math.hypot(wp.x - px, wp.z - pz)
+                    if wp.climb:
+                        if hdist <= eff_tol and (py >= wp.y - 1.5 or abs(py - wp.y) <= 2.5):
+                            wp_idx += 1
+                            continue
+                        break
+                    if wp.platform and nxt.platform != wp.platform:
+                        # Do not leave a moving platform before it nears the exit ledge.
+                        nxt_dist = math.hypot(px - nxt.x, pz - nxt.z)
+                        if nxt_dist > 9.5:
+                            plat_pos_chk = rbx.get(f"{wp.platform}.Position")
+                            if plat_pos_chk:
+                                p_to_nxt = math.hypot(
+                                    float(plat_pos_chk["x"]) - nxt.x,
+                                    float(plat_pos_chk["z"]) - nxt.z,
+                                )
+                                if p_to_nxt > 9.5:
+                                    break
+                    y_ok = abs((py - 3.0) - wp.y) <= 5.5 or abs(py - wp.y) <= 6.5
+                    if (hdist <= eff_tol and y_ok) or _waypoint_passed(px, py, pz, wp, nxt):
+                        wp_idx += 1
+                    else:
+                        break
+
+                active = waypoints[wp_idx]
+                target_wp = active
+                is_last = wp_idx == n_wps - 1
+                waiting_or_riding = False
+                steer_target: tuple[float, float, float] | Waypoint = active
+
+                if active.platform:
+                    plat_pos = rbx.get(f"{active.platform}.Position")
+                    if plat_pos:
+                        plx, ply, plz = float(plat_pos["x"]), float(plat_pos["y"]) + 0.5, float(plat_pos["z"])
+                        plat_dist = math.hypot(plx - px, plz - pz)
+                        target_wp = Waypoint(
+                            plx,
+                            ply,
+                            plz,
+                            jump=active.jump,
+                            double_jump=active.double_jump,
+                            climb=active.climb,
+                            swim=active.swim,
+                            platform=active.platform,
+                        )
+                        steer_target = target_wp
+                        if plat_dist > 8.5:
+                            waiting_or_riding = True
+                            sync_keys(set())
+                            release_rmb()
+                            last_check_pos = None
+                            last_check_t = t_loop
+                            stall_count = 0
+                            elapsed = time.monotonic() - t_loop
+                            if elapsed < period:
+                                time.sleep(period - elapsed)
+                            continue
+                        if not is_last and waypoints[wp_idx + 1].platform != active.platform:
+                            nxt_after = waypoints[wp_idx + 1]
+                            p_to_nxt = math.hypot(plx - nxt_after.x, plz - nxt_after.z)
+                            if plat_dist <= 5.5 and p_to_nxt > 9.5:
+                                waiting_or_riding = True
+                                last_check_pos = None
+                                last_check_t = t_loop
+                                stall_count = 0
+                                if plat_dist <= 2.2:
+                                    sync_keys(set())
+                                    release_rmb()
+                                    elapsed = time.monotonic() - t_loop
+                                    if elapsed < period:
+                                        time.sleep(period - elapsed)
+                                    continue
+
+                # When the final waypoint is only cell-center-snapped next to final_goal
+                # (not a distant sliding-window frontier), steer all the way to final_goal
+                # instead of stopping short and triggering a reached_frontier replan loop.
+                last_to_goal = 0.0
+                if is_last and not active.climb and not active.platform:
+                    last_to_goal = math.hypot(final_goal[0] - active.x, final_goal[2] - active.z)
+                    if last_to_goal <= max(tolerance, cell_size * 1.6):
+                        target_wp = Waypoint(
+                            final_goal[0],
+                            final_goal[1],
+                            final_goal[2],
+                            jump=active.jump,
+                            double_jump=active.double_jump,
+                            climb=active.climb,
+                            swim=active.swim,
+                            platform=active.platform,
+                        )
+                        steer_target = final_goal
+
+                active_hdist = math.hypot(target_wp.x - px, target_wp.z - pz)
+                if is_last and active_hdist <= tolerance and abs(target_wp.y - py) <= eff_y_tol:
+                    if goal_hdist <= tolerance and goal_dy <= eff_y_tol:
+                        return FollowResult(reached=True, waypoints_reached=wp_idx + 1)
+                    if last_to_goal > max(tolerance, cell_size * 1.6):
+                        return FollowResult(
+                            reached=False,
+                            reached_frontier=True,
+                            waypoints_reached=wp_idx + 1,
+                        )
+
+                # Intelligent TrussPart climbing: once latched onto the ladder, steer
+                # horizontally toward the top exit ledge so WASD presses INTO the rungs.
+                exit_wp: Waypoint | None = None
+                if active.climb:
+                    exit_idx = wp_idx
+                    while exit_idx < n_wps - 1 and waypoints[exit_idx].climb:
+                        exit_idx += 1
+                    exit_wp = waypoints[exit_idx]
+                    if active_hdist <= 2.2 and (exit_wp.x != active.x or exit_wp.z != active.z):
+                        steer_target = exit_wp
+                    else:
+                        steer_target = active
+                    if last_check_pos is None:
+                        last_check_pos = (px, py, pz)
+                        last_check_t = t_loop
+                    elif t_loop - last_check_t >= 0.65:
+                        vmoved = abs(py - last_check_pos[1])
+                        last_check_pos = (px, py, pz)
+                        last_check_t = t_loop
+                        if vmoved < 0.5 and (t_loop - last_climb_latch_t) >= 0.8:
+                            last_climb_latch_t = t_loop
+                            steer_target = active
+                            rbx.key("Space", hold_ms=55, jitter_ms=10)
+
+                # Water exit assist when swimming toward a dry bank above us.
+                if (
+                    active.swim
+                    and not is_last
+                    and not waypoints[wp_idx + 1].swim
+                    and waypoints[wp_idx + 1].y > py - 1.5
+                    and active_hdist <= 5.5
+                    and (t_loop - last_jump_t) >= 0.75
+                ):
+                    last_jump_t = t_loop
+                    rbx.key("Space", hold_ms=65, jitter_ms=10)
+
+                if (
+                    wp_idx not in jumped_wp
+                    and not target_wp.climb
+                    and not target_wp.swim
+                    and active_hdist <= 6.5
+                    and (t_loop - last_jump_t) >= 0.55
+                ):
+                    if target_wp.double_jump:
+                        jumped_wp.add(wp_idx)
+                        last_jump_t = t_loop
+                        _do_double_jump(rbx)
+                    elif target_wp.jump:
+                        jumped_wp.add(wp_idx)
+                        last_jump_t = t_loop
+                        rbx.key("Space", hold_ms=55, jitter_ms=10)
+
+                # Continuous non-blocking self-calibrating RMB camera steering.
+                cam_active = False
+                if turn_camera:
+                    if active.climb and exit_wp is not None:
+                        cam_target: tuple[float, float, float] | Waypoint = exit_wp
+                    elif active.platform:
+                        cam_target = target_wp
+                    else:
+                        cam_target = _lookahead_point(px, pz, waypoints, wp_idx, lookahead=10.0)
+                    cam_active = cam_ctrl.update(t_loop, (px, py, pz), cam_target, cf["rotation"])
+
+                desired = compute_move_keys((px, py, pz), steer_target, cf["rotation"])
+                sync_keys(desired)
+
+                if jump_on_stuck and not target_wp.climb and not waiting_or_riding:
+                    stall_win = 0.75 if active.swim else 0.45
+                    if last_check_pos is None:
+                        last_check_pos = (px, py, pz)
+                        last_check_t = t_loop
+                    elif t_loop - last_check_t >= stall_win:
+                        moved = math.hypot(px - last_check_pos[0], pz - last_check_pos[2])
+                        vmoved = abs(py - last_check_pos[1])
+                        last_check_pos = (px, py, pz)
+                        last_check_t = t_loop
+                        if moved < 1.0 and vmoved < 1.0:
+                            stall_count += 1
+                            if stall_count == 1:
+                                last_jump_t = t_loop
+                                if (target_wp.y - py) > 4.5 and target_wp.double_jump:
+                                    _do_double_jump(rbx)
+                                else:
+                                    rbx.key("Space", hold_ms=60, jitter_ms=10)
+                            else:
+                                dx = target_wp.x - px
+                                dz = target_wp.z - pz
+                                dlen = math.hypot(dx, dz) or 1.0
+                                bp = (px + (dx / dlen) * 2.5, py, pz + (dz / dlen) * 2.5)
+                                return FollowResult(
+                                    reached=False,
+                                    blocked_point=bp,
+                                    waypoints_reached=wp_idx,
+                                )
+                        else:
+                            stall_count = 0
+
+                target_period = min(period, 0.02) if cam_active else period
+                elapsed = time.monotonic() - t_loop
+                if elapsed < target_period:
+                    time.sleep(target_period - elapsed)
+            return FollowResult(reached=False, waypoints_reached=wp_idx)
+        finally:
+            release_rmb()
             for k in list(held):
                 try:
                     rbx.key_up(k)
@@ -1408,11 +2125,15 @@ class Navigator:
                     if len(players) == 1:
                         name = players[0]
                     elif players:
-                        # Prefer a player whose character model exists in Workspace.
+                        # Prefer a player whose Character resolves via Player.Character or Workspace.
                         for cand in players:
-                            if self.rbx.exists(f"Workspace.{cand}.HumanoidRootPart"):
-                                name = cand
-                                break
+                            try:
+                                cpath = resolve_character_path(self.rbx, cand)
+                                if self.rbx.exists(f"{cpath}.HumanoidRootPart"):
+                                    name = cand
+                                    break
+                            except Exception:
+                                pass
                 except Exception:
                     name = None
             if not name:
@@ -1420,10 +2141,15 @@ class Navigator:
             self.player_name = str(name)
         return self.player_name
 
-    def _read_hrp_pos(self, player_name: str) -> tuple[float, float, float]:
-        pos = self.rbx.get(f"Workspace.{player_name}.HumanoidRootPart.Position")
+    def _ensure_character_path(self) -> str:
+        pname = self._ensure_player_name()
+        return resolve_character_path(self.rbx, pname)
+
+    def _read_hrp_pos(self, player_name: str, char_path: str | None = None) -> tuple[float, float, float]:
+        cpath = char_path or resolve_character_path(self.rbx, player_name)
+        pos = self.rbx.get(f"{cpath}.HumanoidRootPart.Position")
         if not pos:
-            raise RuntimeError(f"could not read Workspace.{player_name}.HumanoidRootPart.Position")
+            raise RuntimeError(f"could not read {cpath}.HumanoidRootPart.Position")
         return (float(pos["x"]), float(pos["y"]), float(pos["z"]))
 
     def plan(
@@ -1510,6 +2236,11 @@ class Navigator:
         start: tuple[float, float, float] | None = None,
         dynamic_window_ms: int = 0,
         predict_horizon_s: float | None = None,
+        allow_partial: bool = False,
+        allow_double_jump: bool = False,
+        water_level: float | None = None,
+        max_window: float | None = None,
+        blocked_points: list[tuple[float, float, float]] | None = None,
     ) -> list[Waypoint] | None:
         """Delegate planning to the Rust `plan_path` session command."""
         goal_t = _pos_to_tuple(goal)
@@ -1524,6 +2255,11 @@ class Navigator:
             player_name=self.player_name,
             dynamic_window_ms=dynamic_window_ms,
             predict_horizon_s=predict_horizon_s,
+            allow_partial=allow_partial,
+            allow_double_jump=allow_double_jump,
+            water_level=water_level,
+            max_window=max_window,
+            blocked_points=blocked_points,
         )
         if not res.get("found"):
             return None
@@ -1533,6 +2269,7 @@ class Navigator:
                 y=float(w["y"]),
                 z=float(w["z"]),
                 jump=bool(w.get("jump", False)),
+                double_jump=bool(w.get("doubleJump", False)),
                 climb=bool(w.get("climb", False)),
                 swim=bool(w.get("swim", False)),
                 platform=w.get("platform"),
@@ -1546,40 +2283,61 @@ class Navigator:
         mode: str = "auto",
         radius: float = 160.0,
         tolerance: float = 3.5,
-        replans: int = 3,
+        replans: int = 5,
         debug_png: str | Path | None = None,
         cell_size: float = 2.0,
         include_terrain: bool = True,
         use_rust_planner: bool = True,
-        replan_interval_s: float = 0.6,
+        replan_interval_s: float = 0.0,
         timeout_s: float = 30.0,
         predict_horizon_s: float = 0.75,
+        allow_double_jump: bool = False,
+        water_level: float | None = None,
+        max_window: float | None = 140.0,
+        allow_partial: bool = True,
+        y_tolerance: float | None = None,
+        turn_camera: bool = False,
+        dynamic_window_ms: int = 100,
+        blocked_points: list[tuple[float, float, float]] | None = None,
     ) -> bool:
-        """Plan a route (via Rust `plan_path` by default) and steer to `target`.
+        """Plan a route (via Rust `plan_path` by default) and steer continuously to `target`.
 
-        With `use_rust_planner=True` and `replan_interval_s > 0`, steers in short
-        slices and refreshes the route from Rust's live `MotionTracker` so moving
-        obstacles are dodged in real time.
+        Uses `Steerer.follow_path` to hold one persistent WASD key state across the
+        whole route and maintains a 20s-TTL runtime `blocked_points` list so stalled
+        obstacles are detoured around on the next replan.
         """
         player_name = self._ensure_player_name()
+        char_path = self._ensure_character_path()
         goal = _pos_to_tuple(target)
-        exclude = [f"Workspace.{player_name}"]
+        exclude = [char_path]
         use_remote = use_rust_planner and hasattr(self.rbx, "plan_path")
 
         player_cg = 0
         if not use_remote:
             try:
-                cg_val = self.rbx.get(f"Workspace.{player_name}.HumanoidRootPart.CollisionGroupId")
+                cg_val = self.rbx.get(f"{char_path}.HumanoidRootPart.CollisionGroupId")
                 player_cg = int(cg_val) if cg_val is not None else 0
             except Exception:
                 player_cg = 0
 
+        eff_y_tol = max(6.5, tolerance) if y_tolerance is None else float(y_tolerance)
+        runtime_blocked: list[tuple[tuple[float, float, float], float]] = []
+        if blocked_points:
+            exp = time.monotonic() + 20.0
+            for bp in blocked_points[-16:]:
+                runtime_blocked.append(((float(bp[0]), float(bp[1]), float(bp[2])), exp))
+
         deadline = time.monotonic() + max(1.0, timeout_s)
         failures = 0
         attempt = 0
+        last_frontier_dist: float | None = None
         while time.monotonic() < deadline and failures < max(1, replans):
-            start = self._read_hrp_pos(player_name)
-            if math.hypot(goal[0] - start[0], goal[2] - start[2]) <= tolerance:
+            now = time.monotonic()
+            runtime_blocked = [(bp, exp) for bp, exp in runtime_blocked if exp > now][-16:]
+            active_blocked = [bp for bp, _ in runtime_blocked]
+
+            start = self._read_hrp_pos(player_name, char_path=char_path)
+            if math.hypot(goal[0] - start[0], goal[2] - start[2]) <= tolerance and abs(goal[1] - start[1]) <= eff_y_tol:
                 return True
 
             if use_remote:
@@ -1591,8 +2349,13 @@ class Navigator:
                     debug_png=debug_png if attempt == 0 else None,
                     include_terrain=include_terrain,
                     start=start,
-                    dynamic_window_ms=100 if attempt == 0 else 0,
+                    dynamic_window_ms=dynamic_window_ms if attempt == 0 else 0,
                     predict_horizon_s=predict_horizon_s,
+                    allow_partial=allow_partial,
+                    allow_double_jump=allow_double_jump,
+                    water_level=water_level,
+                    max_window=max_window,
+                    blocked_points=active_blocked or None,
                 )
             else:
                 parts = self.rbx.workspace_parts(
@@ -1622,36 +2385,40 @@ class Navigator:
                 failures += 1
                 continue
 
-            slice_deadline = (
-                time.monotonic() + replan_interval_s
-                if (use_remote and replan_interval_s > 0.0)
-                else deadline
+            rem_t = deadline - time.monotonic()
+            if rem_t <= 0.1:
+                break
+            slice_t = min(rem_t, replan_interval_s) if replan_interval_s > 0.0 else rem_t
+            res = Steerer.follow_path(
+                self.rbx,
+                player_name,
+                path,
+                goal=goal,
+                tolerance=tolerance,
+                y_tolerance=eff_y_tol,
+                cell_size=cell_size,
+                timeout_s=slice_t,
+                turn_camera=turn_camera,
+                char_path=char_path,
             )
-            ok_all = True
-            needs_refresh = False
-            for idx, wp in enumerate(path):
-                is_last = idx == len(path) - 1
-                wp_tol = tolerance if is_last else max(tolerance, cell_size * 1.25)
-                remaining = min(deadline, slice_deadline) - time.monotonic()
-                if remaining <= 0.05 and use_remote and replan_interval_s > 0.0:
-                    needs_refresh = True
-                    ok_all = False
-                    break
-                wp_timeout = max(0.25, remaining) if (use_remote and replan_interval_s > 0.0) else 10.0
-                reached = Steerer.walk_to_direct(
-                    self.rbx,
-                    player_name,
-                    wp,
-                    tolerance=wp_tol,
-                    timeout_s=wp_timeout,
-                )
-                if not reached:
-                    if use_remote and replan_interval_s > 0.0 and time.monotonic() < deadline:
-                        needs_refresh = True
-                    ok_all = False
-                    break
-            if ok_all:
+            if res.reached:
                 return True
-            if not needs_refresh:
+            if res.blocked_point is not None:
+                runtime_blocked.append((res.blocked_point, time.monotonic() + 20.0))
+                runtime_blocked = runtime_blocked[-16:]
+                last_frontier_dist = None
+                failures += 1
+            elif res.reached_frontier:
+                try:
+                    cur_after = self._read_hrp_pos(player_name, char_path=char_path)
+                    cur_dist = math.hypot(goal[0] - cur_after[0], goal[2] - cur_after[2])
+                except Exception:
+                    cur_dist = math.hypot(goal[0] - start[0], goal[2] - start[2])
+                if last_frontier_dist is not None and (last_frontier_dist - cur_dist) < 2.0:
+                    failures += 1
+                else:
+                    last_frontier_dist = cur_dist
+            elif replan_interval_s <= 0.0:
+                last_frontier_dist = None
                 failures += 1
         return False

@@ -366,8 +366,11 @@ boundary. Everything above it is safe Rust over `Result`/`Option`.
     `Workspace.World.CollisionGroupTable`; `workspace_parts` resolves group
     names and filters non-colliding groups when `collider_group` is set.
   - For non-`Box` `TriangleMeshPart` instances (`MeshPart`, `UnionOperation`),
-    `read_collision_hulls` extracts local convex hull AABBs from
-    `Primitive.Geometry` (shrunk by the collision margin).
+    `read_collision_hulls` extracts local convex hull AABBs **and** exact
+    convex polyhedron half-space planes from `Primitive.Geometry` (decoding
+    Havok SoA `FourVectors` vertex blocks via loaded `MeshGeometry` offsets,
+    with per-snapshot caching by compound address and scale, falling back to
+    AABB-only when vertex offsets are absent).
   - `collect_terrain_voxels` walks `Workspace.Terrain`'s `SmoothGrid` MIP-0
     chunk list and decodes solid occupancy, water occupancy, and material.
   - Radius filtering expands the sphere by each part's bounding-sphere radius
@@ -403,10 +406,11 @@ boundary. Everything above it is safe Rust over `Result`/`Option`.
     every `replan_interval_s` (`0.6s`) against Rust's live `MotionTracker`,
     and waits for/tracks `platform`-tagged moving platforms in `Steerer`.
 - **Known geometry limitations**:
-  - **Convex hull approximation:** `MeshPart` and `UnionOperation` hulls are
-    represented as local AABBs of each convex decomposition child (exact for
-    axis-aligned arches/rooms; diagonal/curved interiors may remain slightly
-    conservative).
+  - **Exact convex polyhedron hulls:** `MeshPart` and `UnionOperation` hulls
+    now decode exact half-space planes from Roblox's Havok `FourVectors`
+    convex hull vertices (cached per asset+scale; capped at 512 vertices and
+    48 non-AABB planes per child). Older offset files without the vertex
+    offsets gracefully fall back to local AABBs.
 
 ---
 

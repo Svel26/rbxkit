@@ -228,6 +228,7 @@ class RbxClient:
         mode: str = "auto",
         cell_size: float = 2.0,
         radius: float = 160.0,
+        bounds_pad: float | None = None,
         exclude: list[str] | None = None,
         collider_group: int | None = None,
         include_terrain: bool = True,
@@ -236,9 +237,19 @@ class RbxClient:
         player_name: str | None = None,
         dynamic_window_ms: int = 0,
         predict_horizon_s: float | None = None,
+        allow_partial: bool = False,
+        allow_double_jump: bool = False,
+        water_level: float | None = None,
+        max_window: float | None = None,
+        blocked_points: list[tuple[float, float, float] | list[float]] | None = None,
     ) -> dict[str, Any]:
         start_list = [float(start[0]), float(start[1]), float(start[2])] if start is not None else None
         goal_list = [float(goal[0]), float(goal[1]), float(goal[2])] if goal is not None else None
+        blocked_list = (
+            [[float(p[0]), float(p[1]), float(p[2])] for p in blocked_points]
+            if blocked_points
+            else None
+        )
         return self.call(
             "plan_path",
             start=start_list,
@@ -247,6 +258,7 @@ class RbxClient:
             mode=mode,
             cell_size=float(cell_size),
             radius=float(radius),
+            bounds_pad=float(bounds_pad) if bounds_pad is not None else None,
             exclude=exclude,
             collider_group=collider_group,
             include_terrain=include_terrain,
@@ -255,7 +267,44 @@ class RbxClient:
             player_name=player_name,
             dynamic_window_ms=int(dynamic_window_ms),
             predict_horizon_s=float(predict_horizon_s) if predict_horizon_s is not None else None,
+            allow_partial=bool(allow_partial),
+            allow_double_jump=bool(allow_double_jump),
+            water_level=float(water_level) if water_level is not None else None,
+            max_window=float(max_window) if max_window is not None else None,
+            blocked_points=blocked_list,
         )
+
+    def predict_move(
+        self,
+        waypoint: tuple[float, float, float] | list[float],
+        *,
+        horizon_s: float = 0.6,
+        walk_speed: float | None = None,
+        radius: float = 55.0,
+        exclude: list[str] | None = None,
+        player_name: str | None = None,
+        include_terrain: bool = True,
+        include_hulls: bool = True,
+    ) -> dict[str, Any]:
+        return self.call(
+            "predict_move",
+            waypoint=[float(waypoint[0]), float(waypoint[1]), float(waypoint[2])],
+            horizon_s=float(horizon_s),
+            walk_speed=float(walk_speed) if walk_speed is not None else None,
+            radius=float(radius),
+            exclude=exclude,
+            player_name=player_name,
+            include_terrain=include_terrain,
+            include_hulls=include_hulls,
+        )
+
+    def humanoids(
+        self,
+        root: str = "Workspace.Enemies",
+        *,
+        only_alive: bool = True,
+    ) -> list[dict[str, Any]]:
+        return self.call("humanoids", root=root, only_alive=bool(only_alive))
 
     # ---- Vision ----
 

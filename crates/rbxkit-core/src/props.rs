@@ -516,7 +516,10 @@ fn value_spec(class: &str, property: &str) -> Option<ValueSpec> {
         // BillboardGui
         ("BillboardGui", "Size") => ValueSpec::UDim2,
         // Humanoid
-        ("Humanoid", "Health" | "MaxHealth" | "WalkSpeed" | "JumpPower") => ValueSpec::Float32,
+        (
+            "Humanoid",
+            "Health" | "MaxHealth" | "WalkSpeed" | "JumpPower" | "HipHeight" | "JumpHeight",
+        ) => ValueSpec::Float32,
         // Player / Players
         ("Player", "UserId") => ValueSpec::UInt64,
         ("Player", "Neutral") => ValueSpec::BoolByte,

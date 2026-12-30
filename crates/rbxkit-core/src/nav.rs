@@ -10,6 +10,7 @@
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use image::{Rgb, RgbImage};
@@ -57,6 +58,8 @@ pub struct Waypoint {
     #[serde(default)]
     pub jump: bool,
     #[serde(default)]
+    pub double_jump: bool,
+    #[serde(default)]
     pub climb: bool,
     #[serde(default)]
     pub swim: bool,
@@ -71,6 +74,7 @@ impl Waypoint {
             y,
             z,
             jump: false,
+            double_jump: false,
             climb: false,
             swim: false,
             platform: None,
@@ -86,6 +90,7 @@ pub enum NavMode {
     Direct,
     Grid25D,
     Surface3D,
+    NavMesh3D,
 }
 
 impl NavMode {
@@ -95,9 +100,10 @@ impl NavMode {
             "direct" => Ok(NavMode::Direct),
             "grid25d" | "grid" | "25d" => Ok(NavMode::Grid25D),
             "surface3d" | "surface" | "3d" => Ok(NavMode::Surface3D),
+            "navmesh3d" | "navmesh" | "voxel3d" => Ok(NavMode::NavMesh3D),
             other => Err(Error::BadArguments {
                 message: format!(
-                    "unknown nav mode '{other}' (expected auto, direct, grid25d, or surface3d)"
+                    "unknown nav mode '{other}' (expected auto, direct, grid25d, surface3d, or navmesh3d)"
                 ),
             }),
         }
@@ -109,6 +115,7 @@ impl NavMode {
             NavMode::Direct => "direct",
             NavMode::Grid25D => "grid25d",
             NavMode::Surface3D => "surface3d",
+            NavMode::NavMesh3D => "navmesh3d",
         }
     }
 }
@@ -121,11 +128,17 @@ pub struct PlanOptions {
     pub agent_radius: f64,
     pub step_height: f64,
     pub jump_height: f64,
+    pub double_jump_height: f64,
     pub jump_gap: f64,
     pub max_drop: f64,
     pub head_height: f64,
     pub bounds_pad: f64,
     pub predict_horizon_s: f64,
+    pub allow_partial: bool,
+    pub allow_double_jump: bool,
+    pub water_level: Option<f64>,
+    pub max_window: Option<f64>,
+    pub blocked_points: Vec<Vec3>,
     pub debug_png: Option<PathBuf>,
 }
 
@@ -136,12 +149,18 @@ impl Default for PlanOptions {
             cell_size: 2.0,
             agent_radius: 1.5,
             step_height: 2.2,
-            jump_height: 7.2,
+            jump_height: 6.2,
+            double_jump_height: 12.5,
             jump_gap: 10.0,
             max_drop: 25.0,
             head_height: 5.0,
             bounds_pad: 24.0,
             predict_horizon_s: 0.75,
+            allow_partial: false,
+            allow_double_jump: false,
+            water_level: None,
+            max_window: None,
+            blocked_points: Vec::new(),
             debug_png: None,
         }
     }
@@ -152,6 +171,8 @@ impl Default for PlanOptions {
 #[serde(rename_all = "camelCase")]
 pub struct PlanResult {
     pub found: bool,
+    #[serde(default)]
+    pub partial: bool,
     pub mode: String,
     pub start: Vec3,
     pub goal: Vec3,
@@ -237,6 +258,9 @@ pub struct Obb {
     pub aabb_max_z: f64,
     pub velocity: Option<Vec3>,
     pub is_swept_ghost: bool,
+    /// Optional outward half-space planes `[nx, ny, nz, d]` in OBB-local space
+    /// (`nx*lx + ny*ly + nz*lz <= d` is inside the convex polyhedron).
+    pub planes: Option<Arc<[[f64; 4]]>>,
 }
 
 impl Obb {
@@ -265,6 +289,7 @@ impl Obb {
             aabb_max_z: center.z + az,
             velocity: None,
             is_swept_ghost: false,
+            planes: None,
         }
     }
 
@@ -304,7 +329,7 @@ impl Obb {
                 y: part.position.y + r[3] * lcx + r[4] * lcy + r[5] * lcz,
                 z: part.position.z + r[6] * lcx + r[7] * lcy + r[8] * lcz,
             };
-            out.push(Self::new(
+            let mut obb = Self::new(
                 center,
                 r,
                 Vec3 {
@@ -314,7 +339,17 @@ impl Obb {
                 },
                 "Part".into(),
                 format!("{}#hull{idx}", part.path),
-            ));
+            );
+            if let Some(ref part_planes) = hull.planes {
+                if !part_planes.is_empty() {
+                    let shifted: Vec<[f64; 4]> = part_planes
+                        .iter()
+                        .map(|&[nx, ny, nz, d]| [nx, ny, nz, d - (nx * lcx + ny * lcy + nz * lcz)])
+                        .collect();
+                    obb.planes = Some(Arc::from(shifted));
+                }
+            }
+            out.push(obb);
         }
         if out.is_empty() {
             vec![Self::from_part(part)]
@@ -356,7 +391,7 @@ impl Obb {
         }
 
         let m22 = self.rot[4];
-        if m22.abs() > 0.999 {
+        if m22.abs() > 0.999 && self.planes.is_none() {
             let (lx, _, lz) = self.world_to_local(x, self.cy, z);
             if lx.abs() > self.hx + eps || lz.abs() > self.hz + eps {
                 return None;
@@ -414,6 +449,28 @@ impl Obb {
             }
         }
 
+        if let Some(ref planes) = self.planes {
+            for &[nx, ny, nz, d] in planes.iter() {
+                let c0 = nx * l0x + ny * l0y + nz * l0z - d;
+                let cd = nx * dx + ny * dy + nz * dz;
+                if cd.abs() < 1e-9 {
+                    if c0 > eps {
+                        return None;
+                    }
+                } else {
+                    let t_plane = -c0 / cd;
+                    if cd > 0.0 {
+                        t_max = t_max.min(t_plane);
+                    } else {
+                        t_min = t_min.max(t_plane);
+                    }
+                    if t_min > t_max + eps {
+                        return None;
+                    }
+                }
+            }
+        }
+
         Some(self.cy + t_max)
     }
 
@@ -442,6 +499,13 @@ impl Obb {
             let signed = (self.hz * ly - self.hy * lz) / nlen;
             if signed > radius {
                 return false;
+            }
+        }
+        if let Some(ref planes) = self.planes {
+            for &[nx, ny, nz, d] in planes.iter() {
+                if nx * lx + ny * ly + nz * lz - d > radius {
+                    return false;
+                }
             }
         }
         true
@@ -528,7 +592,7 @@ fn is_moving_platform_obb(obb: &Obb) -> bool {
     obb.rot[4] > 0.9 && obb.hx * 2.0 >= 3.0 && obb.hz * 2.0 >= 3.0 && obb.hy * 2.0 <= 3.5
 }
 
-fn expand_world<'a>(
+pub(crate) fn expand_world<'a>(
     parts: &[PartSnapshot],
     terrain_voxels: &'a [TerrainVoxel],
     collider_group: Option<u8>,
@@ -565,6 +629,7 @@ fn expand_world<'a>(
                 let rot = obb.rot;
                 let cls = obb.class_name.clone();
                 let path = obb.path.clone();
+                let obb_planes = obb.planes.clone();
                 obbs.push(obb);
                 if !is_plat && predict_horizon_s > 0.0 && speed > 1e-6 {
                     let sweep_dist = (speed * predict_horizon_s).min(MAX_SWEEP_DIST);
@@ -587,6 +652,7 @@ fn expand_world<'a>(
                         );
                         ghost.velocity = Some(vel);
                         ghost.is_swept_ghost = true;
+                        ghost.planes = obb_planes.clone();
                         obbs.push(ghost);
                     }
                 }
@@ -849,6 +915,7 @@ impl GridMap25D {
                 y: cy,
                 z: cz,
                 jump,
+                double_jump: false,
                 climb: false,
                 swim: self.is_water(c.0, c.1),
                 platform: None,
@@ -900,6 +967,7 @@ impl GridMap25D {
                 y: self.heights[gc.1 * self.nx + gc.0].unwrap_or(0.0),
                 z: cz,
                 jump: false,
+                double_jump: false,
                 climb: false,
                 swim: self.is_water(gc.0, gc.1),
                 platform: None,
@@ -965,6 +1033,7 @@ impl GridMap25D {
                                 y: self.heights[c.1 * self.nx + c.0].unwrap_or(0.0),
                                 z: cz,
                                 jump: j,
+                                double_jump: false,
                                 climb: false,
                                 swim: self.is_water(c.0, c.1),
                                 platform: None,
@@ -1658,6 +1727,7 @@ impl SurfaceGraph3D {
                 y: n.y,
                 z: n.z,
                 jump: false,
+                double_jump: false,
                 climb: n.climb,
                 swim: n.swim,
                 platform: n.platform_idx.map(|i| self.platforms[i].clone()),
@@ -1696,6 +1766,7 @@ impl SurfaceGraph3D {
                         y: n.y,
                         z: n.z,
                         jump: edge.jump,
+                        double_jump: false,
                         climb: edge.climb,
                         swim: edge.swim || n.swim,
                         platform: n.platform_idx.map(|i| self.platforms[i].clone()),
@@ -1708,6 +1779,7 @@ impl SurfaceGraph3D {
                     y: sn.y,
                     z: sn.z,
                     jump: false,
+                    double_jump: false,
                     climb: false,
                     swim: sn.swim,
                     platform: sn.platform_idx.map(|i| self.platforms[i].clone()),
@@ -1737,6 +1809,32 @@ impl SurfaceGraph3D {
 // High-level planners
 // ---------------------------------------------------------------------------
 
+/// Compute a local sliding planning window around `start` shifted toward `goal`.
+pub(crate) fn sliding_window_bounds(
+    start: Vec3,
+    goal: Vec3,
+    max_window: f64,
+) -> (Vec3, (f64, f64), (f64, f64)) {
+    let win = max_window.max(24.0);
+    let dx = goal.x - start.x;
+    let dz = goal.z - start.z;
+    let dist_h = dx.hypot(dz).max(1e-6);
+    // Shift window center 0.35*win toward goal while keeping >=0.45*win margin behind start.
+    let shift = (win * 0.35).min(win * 0.55);
+    let cx = start.x + (dx / dist_h) * shift;
+    let cz = start.z + (dz / dist_h) * shift;
+    let cy = start.y;
+    (
+        Vec3 {
+            x: cx,
+            y: cy,
+            z: cz,
+        },
+        (cx - win, cz - win),
+        (cx + win, cz + win),
+    )
+}
+
 /// Plan a route from pre-collected world geometry.
 pub fn plan_from_world(
     start: Vec3,
@@ -1748,18 +1846,38 @@ pub fn plan_from_world(
     opts: &PlanOptions,
 ) -> PlanResult {
     let t0 = Instant::now();
-    let (obbs, water_voxels, moving_parts_count) = expand_world(
+    let (mut obbs, water_voxels, moving_parts_count) = expand_world(
         parts,
         terrain_voxels,
         collider_group,
         cg_table,
         opts.predict_horizon_s,
     );
+    // Inject runtime-learned temporary blocked points as solid 4x8x4 boxes.
+    let ident = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+    for (i, bp) in opts.blocked_points.iter().enumerate() {
+        obbs.push(Obb::new(
+            Vec3 {
+                x: bp.x,
+                y: bp.y + 2.0,
+                z: bp.z,
+            },
+            ident,
+            Vec3 {
+                x: 4.0,
+                y: 8.0,
+                z: 4.0,
+            },
+            "Part".into(),
+            format!("Blocked#{i}"),
+        ));
+    }
 
-    let (chosen_mode, path) = match opts.mode {
+    let (chosen_mode, path, partial) = match opts.mode {
         NavMode::Direct => (
             NavMode::Direct,
             Some(vec![Waypoint::new(goal.x, goal.y, goal.z)]),
+            false,
         ),
         NavMode::Surface3D => {
             let mut s_opts = opts.clone();
@@ -1772,7 +1890,7 @@ pub fn plan_from_world(
             let radius = 60.0_f64.max(0.5 * (goal.x - start.x).hypot(goal.z - start.z) + 30.0);
             let graph =
                 SurfaceGraph3D::build(obbs, &water_voxels, &s_opts, Some(center), Some(radius));
-            (NavMode::Surface3D, graph.find_path(start, goal))
+            (NavMode::Surface3D, graph.find_path(start, goal), false)
         }
         NavMode::Grid25D => {
             let pad = opts.bounds_pad;
@@ -1783,7 +1901,165 @@ pub fn plan_from_world(
             if let Some(ref png) = opts.debug_png {
                 let _ = grid.save_debug_png(png, found.as_deref(), Some(start), Some(goal), 4);
             }
-            (NavMode::Grid25D, found)
+            (NavMode::Grid25D, found, false)
+        }
+        NavMode::NavMesh3D => {
+            let dist_h = (goal.x - start.x).hypot(goal.z - start.z);
+            let (bmin, bmax, goal_in_box) = if let Some(win) = opts.max_window {
+                if dist_h > win * 0.75 {
+                    let (_wc, wmin, wmax) = sliding_window_bounds(start, goal, win);
+                    let in_box = goal.x >= wmin.0
+                        && goal.x <= wmax.0
+                        && goal.z >= wmin.1
+                        && goal.z <= wmax.1;
+                    (wmin, wmax, in_box)
+                } else {
+                    let pad = opts.bounds_pad.max((dist_h * 0.35).clamp(32.0, 120.0));
+                    (
+                        (start.x.min(goal.x) - pad, start.z.min(goal.z) - pad),
+                        (start.x.max(goal.x) + pad, start.z.max(goal.z) + pad),
+                        true,
+                    )
+                }
+            } else {
+                let pad = opts.bounds_pad.max((dist_h * 0.35).clamp(32.0, 120.0));
+                (
+                    (start.x.min(goal.x) - pad, start.z.min(goal.z) - pad),
+                    (start.x.max(goal.x) + pad, start.z.max(goal.z) + pad),
+                    true,
+                )
+            };
+            let mesh = crate::navmesh3d::VoxelNavMesh3D::build(
+                obbs.clone(),
+                &water_voxels,
+                bmin,
+                bmax,
+                opts,
+            );
+            // Pass 1: try exact path in the local tight window first (fast, high resolution).
+            if let Some((wps, false)) = mesh.find_path_with_budget(start, goal, true, false, 45_000)
+            {
+                if let Some(ref png) = opts.debug_png {
+                    let _ = mesh.save_debug_png(png, Some(&wps), Some(start), Some(goal), 4);
+                }
+                (NavMode::NavMesh3D, Some(wps), false)
+            } else if goal_in_box {
+                // Pass 2: auto-expand around goal (plus start margin) at coarser cell_size
+                // to discover distant ramps, stairs, or bridges quickly.
+                let goal_pad = opts.bounds_pad.max(210.0);
+                let start_pad = opts.bounds_pad.max(90.0);
+                let wide_bmin = (
+                    (goal.x - goal_pad).min(start.x - start_pad),
+                    (goal.z - goal_pad).min(start.z - start_pad),
+                );
+                let wide_bmax = (
+                    (goal.x + goal_pad).max(start.x + start_pad),
+                    (goal.z + goal_pad).max(start.z + start_pad),
+                );
+                let mut wide_opts = opts.clone();
+                wide_opts.cell_size = opts.cell_size.max(3.0);
+                let wide_mesh = crate::navmesh3d::VoxelNavMesh3D::build(
+                    obbs.clone(),
+                    &water_voxels,
+                    wide_bmin,
+                    wide_bmax,
+                    &wide_opts,
+                );
+                let wide_res = wide_mesh.find_path_with_options(
+                    start,
+                    goal,
+                    true,
+                    opts.allow_partial,
+                    80_000,
+                    1.25,
+                );
+                if let Some((wps, false)) = wide_res {
+                    if let Some(ref png) = opts.debug_png {
+                        let _ =
+                            wide_mesh.save_debug_png(png, Some(&wps), Some(start), Some(goal), 4);
+                    }
+                    (NavMode::NavMesh3D, Some(wps), false)
+                } else if opts.allow_partial {
+                    let p1 = mesh.find_path_with_budget(start, goal, true, true, 45_000);
+                    let score_end = |wps: &[Waypoint]| -> f64 {
+                        match wps.last() {
+                            Some(last) => {
+                                (last.x - goal.x).hypot(last.z - goal.z)
+                                    + (last.y - goal.y).abs() * 1.4
+                            }
+                            None => f64::INFINITY,
+                        }
+                    };
+                    let best = match (p1, wide_res) {
+                        (Some((w1, _)), Some((w2, _))) => {
+                            if score_end(&w2) < score_end(&w1) {
+                                Some((w2, true))
+                            } else {
+                                Some((w1, false))
+                            }
+                        }
+                        (Some((w1, _)), None) => Some((w1, false)),
+                        (None, Some((w2, _))) => Some((w2, true)),
+                        (None, None) => None,
+                    };
+                    if let Some((wps, from_wide)) = best {
+                        if let Some(ref png) = opts.debug_png {
+                            if from_wide {
+                                let _ = wide_mesh.save_debug_png(
+                                    png,
+                                    Some(&wps),
+                                    Some(start),
+                                    Some(goal),
+                                    4,
+                                );
+                            } else {
+                                let _ = mesh.save_debug_png(
+                                    png,
+                                    Some(&wps),
+                                    Some(start),
+                                    Some(goal),
+                                    4,
+                                );
+                            }
+                        }
+                        (NavMode::NavMesh3D, Some(wps), true)
+                    } else {
+                        if let Some(ref png) = opts.debug_png {
+                            let _ = wide_mesh.save_debug_png(png, None, Some(start), Some(goal), 4);
+                        }
+                        (NavMode::NavMesh3D, None, false)
+                    }
+                } else {
+                    // Fall back to Grid25D on the exact same already-snapshotted world.
+                    let grid =
+                        GridMap25D::build(obbs, &water_voxels, bmin, bmax, opts, Some(start.y));
+                    let fallback = grid.find_path(start, goal, true);
+                    if let Some(ref png) = opts.debug_png {
+                        if let Some(ref wps) = fallback {
+                            let _ = grid.save_debug_png(png, Some(wps), Some(start), Some(goal), 4);
+                        } else {
+                            let _ = wide_mesh.save_debug_png(png, None, Some(start), Some(goal), 4);
+                        }
+                    }
+                    if fallback.is_some() {
+                        (NavMode::Grid25D, fallback, false)
+                    } else {
+                        (NavMode::NavMesh3D, None, false)
+                    }
+                }
+            } else if let Some((wps, is_partial)) =
+                mesh.find_path_with_budget(start, goal, true, opts.allow_partial, 45_000)
+            {
+                if let Some(ref png) = opts.debug_png {
+                    let _ = mesh.save_debug_png(png, Some(&wps), Some(start), Some(goal), 4);
+                }
+                (NavMode::NavMesh3D, Some(wps), is_partial)
+            } else {
+                if let Some(ref png) = opts.debug_png {
+                    let _ = mesh.save_debug_png(png, None, Some(start), Some(goal), 4);
+                }
+                (NavMode::NavMesh3D, None, false)
+            }
         }
         NavMode::Auto => {
             let mut s_opts = opts.clone();
@@ -1806,6 +2082,7 @@ pub fn plan_from_world(
                 if let Some(p) = graph.find_path(start, goal) {
                     return PlanResult {
                         found: true,
+                        partial: false,
                         mode: NavMode::Surface3D.as_str().into(),
                         start,
                         goal,
@@ -1820,12 +2097,32 @@ pub fn plan_from_world(
             let pad = opts.bounds_pad;
             let bmin = (start.x.min(goal.x) - pad, start.z.min(goal.z) - pad);
             let bmax = (start.x.max(goal.x) + pad, start.z.max(goal.z) + pad);
-            let grid = GridMap25D::build(obbs, &water_voxels, bmin, bmax, opts, Some(start.y));
-            let found = grid.find_path(start, goal, true);
-            if let Some(ref png) = opts.debug_png {
-                let _ = grid.save_debug_png(png, found.as_deref(), Some(start), Some(goal), 4);
+            let grid =
+                GridMap25D::build(obbs.clone(), &water_voxels, bmin, bmax, opts, Some(start.y));
+            if let Some(wps) = grid.find_path(start, goal, true) {
+                if let Some(ref png) = opts.debug_png {
+                    let _ = grid.save_debug_png(png, Some(&wps), Some(start), Some(goal), 4);
+                }
+                (NavMode::Grid25D, Some(wps), false)
+            } else {
+                // Fall back to VoxelNavMesh3D on the same snapshot when Grid25D fails.
+                let mesh =
+                    crate::navmesh3d::VoxelNavMesh3D::build(obbs, &water_voxels, bmin, bmax, opts);
+                let found =
+                    mesh.find_path_with_budget(start, goal, true, opts.allow_partial, 45_000);
+                if let Some(ref png) = opts.debug_png {
+                    if let Some((ref wps, _)) = found {
+                        let _ = mesh.save_debug_png(png, Some(wps), Some(start), Some(goal), 4);
+                    } else {
+                        let _ = grid.save_debug_png(png, None, Some(start), Some(goal), 4);
+                    }
+                }
+                if let Some((wps, is_partial)) = found {
+                    (NavMode::NavMesh3D, Some(wps), is_partial)
+                } else {
+                    (NavMode::Grid25D, None, false)
+                }
             }
-            (NavMode::Grid25D, found)
         }
     };
 
@@ -1836,6 +2133,7 @@ pub fn plan_from_world(
 
     PlanResult {
         found,
+        partial,
         mode: chosen_mode.as_str().into(),
         start,
         goal,
@@ -1875,7 +2173,35 @@ fn read_vec3_prop<R: MemReader>(
     }
 }
 
-fn resolve_local_player_name<R: MemReader>(
+pub(crate) fn resolve_character_path<R: MemReader>(
+    mem: &R,
+    offsets: &Offsets,
+    data_model: u64,
+    player_name: Option<&str>,
+) -> Option<String> {
+    let query_result = match player_name {
+        Some(name) => props::get(
+            mem,
+            offsets,
+            data_model,
+            &format!("Players.{name}"),
+            "Character",
+        ),
+        None => props::get(mem, offsets, data_model, "Players", "LocalPlayer.Character"),
+    };
+    if let Ok(GetResult::Supported { value, .. }) = query_result {
+        if let Some(path) = value
+            .get("path")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            return Some(path.to_string());
+        }
+    }
+    player_name.map(|p| format!("Workspace.{p}"))
+}
+
+pub(crate) fn resolve_local_player_name<R: MemReader>(
     mem: &R,
     offsets: &Offsets,
     data_model: u64,
@@ -1899,6 +2225,22 @@ fn resolve_local_player_name<R: MemReader>(
         let Ok(name) = datamodel::read_name(mem, offsets, child) else {
             continue;
         };
+        if let Ok(GetResult::Supported { value, .. }) = props::get(
+            mem,
+            offsets,
+            data_model,
+            &format!("Players.{name}"),
+            "Character",
+        ) {
+            if value
+                .get("path")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .is_some()
+            {
+                return Some(name);
+            }
+        }
         let hrp = format!("Workspace.{name}.HumanoidRootPart");
         if datamodel::resolve_path(mem, offsets, data_model, &hrp).is_ok() {
             return Some(name);
@@ -1931,11 +2273,12 @@ pub fn plan_live_tracked<R: MemReader>(
         .player_name
         .clone()
         .or_else(|| resolve_local_player_name(mem, offsets, data_model));
+    let char_path = resolve_character_path(mem, offsets, data_model, player_name.as_deref());
 
     let start = match req.start {
         Some(s) => s,
         None => {
-            let Some(ref pname) = player_name else {
+            let Some(ref cpath) = char_path else {
                 return Err(Error::BadArguments {
                     message: "could not resolve local player (pass start or player_name)".into(),
                 });
@@ -1944,7 +2287,7 @@ pub fn plan_live_tracked<R: MemReader>(
                 mem,
                 offsets,
                 data_model,
-                &format!("Workspace.{pname}.HumanoidRootPart"),
+                &format!("{cpath}.HumanoidRootPart"),
                 "Position",
             )?
         }
@@ -1963,12 +2306,12 @@ pub fn plan_live_tracked<R: MemReader>(
     let collider_group = req
         .collider_group
         .or_else(|| {
-            let pname = player_name.as_deref()?;
+            let cpath = char_path.as_deref()?;
             match props::get(
                 mem,
                 offsets,
                 data_model,
-                &format!("Workspace.{pname}.HumanoidRootPart"),
+                &format!("{cpath}.HumanoidRootPart"),
                 "CollisionGroupId",
             ) {
                 Ok(GetResult::Supported { value, .. }) => value.as_u64().map(|v| v as u8),
@@ -1977,21 +2320,34 @@ pub fn plan_live_tracked<R: MemReader>(
         })
         .unwrap_or(0);
 
-    let exclude = req.exclude.clone().unwrap_or_else(|| {
-        player_name
-            .as_ref()
-            .map(|p| vec![format!("Workspace.{p}")])
-            .unwrap_or_default()
-    });
+    let exclude = req
+        .exclude
+        .clone()
+        .unwrap_or_else(|| char_path.clone().into_iter().collect());
 
-    let center = Vec3 {
-        x: 0.5 * (start.x + goal.x),
-        y: 0.5 * (start.y + goal.y),
-        z: 0.5 * (start.z + goal.z),
+    let dist_h = (goal.x - start.x).hypot(goal.z - start.z);
+    let (center, radius) = match req.options.max_window {
+        Some(win) if dist_h > win * 0.75 => {
+            let (wc, _, _) = sliding_window_bounds(start, goal, win);
+            (wc, win + 35.0)
+        }
+        _ => {
+            let c = Vec3 {
+                x: 0.5 * (start.x + goal.x),
+                y: 0.5 * (start.y + goal.y),
+                z: 0.5 * (start.z + goal.z),
+            };
+            let pad = req
+                .options
+                .bounds_pad
+                .max((dist_h * 0.35).clamp(32.0, 120.0));
+            let mut r = req.radius.max(0.5 * dist_h + pad + 20.0);
+            if (goal.y - start.y).abs() > req.options.jump_height {
+                r = r.max(280.0);
+            }
+            (c, r)
+        }
     };
-    let radius = req
-        .radius
-        .max(0.5 * (goal.x - start.x).hypot(goal.z - start.z) + 40.0);
 
     let query = PartsQuery {
         root_path: None,
@@ -2056,6 +2412,7 @@ mod tests {
         size: (f64, f64, f64),
     ) -> PartSnapshot {
         PartSnapshot {
+            addr: 0,
             path: path.into(),
             class: class.into(),
             position: Vec3 {
@@ -2157,6 +2514,7 @@ mod tests {
                     y: 6.0,
                     z: 2.0,
                 },
+                planes: None,
             },
             LocalBox {
                 min: Vec3 {
@@ -2169,6 +2527,7 @@ mod tests {
                     y: 6.0,
                     z: 2.0,
                 },
+                planes: None,
             },
             LocalBox {
                 min: Vec3 {
@@ -2181,6 +2540,7 @@ mod tests {
                     y: 6.0,
                     z: 2.0,
                 },
+                planes: None,
             },
         ]);
         let opts = PlanOptions {
@@ -2497,6 +2857,209 @@ mod tests {
                 .iter()
                 .any(|w| w.platform.as_deref() == Some("Workspace.MovingPlatform")),
             "expected platform-tagged waypoint: {:?}",
+            res.waypoints
+        );
+    }
+
+    #[test]
+    fn plan_from_world_avoids_runtime_blocked_points() {
+        let floor = make_part(
+            "Workspace.Floor",
+            "Part",
+            (0.0, -0.5, 0.0),
+            (50.0, 1.0, 40.0),
+        );
+        let start = Vec3 {
+            x: -12.0,
+            y: 0.0,
+            z: 0.0,
+        };
+        let goal = Vec3 {
+            x: 12.0,
+            y: 0.0,
+            z: 0.0,
+        };
+        let opts = PlanOptions {
+            mode: NavMode::NavMesh3D,
+            cell_size: 1.5,
+            blocked_points: vec![Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            }],
+            ..PlanOptions::default()
+        };
+        let res = plan_from_world(start, goal, &[floor], &[], Some(0), None, &opts);
+        assert!(res.found, "should detour around blocked point");
+        // Verify no segment passes directly through the blocked box center (0, 0).
+        for pair in res.waypoints.windows(2) {
+            let (a, b) = (&pair[0], &pair[1]);
+            for k in 0..=12 {
+                let t = k as f64 / 12.0;
+                let mx = a.x + (b.x - a.x) * t;
+                let mz = a.z + (b.z - a.z) * t;
+                assert!(
+                    mx.hypot(mz) > 1.8,
+                    "path went through runtime blocked point near ({mx:.2}, {mz:.2})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn convex_hull_ramp_walkable_and_empty_corner_passable() {
+        let floor = make_part(
+            "Workspace.Floor",
+            "Part",
+            (0.0, -0.5, 0.0),
+            (60.0, 1.0, 20.0),
+        );
+        // MeshPart triangular-prism ramp spanning x in [-6, 6], y in [0, 6], z in [-4, 4].
+        // Centered at (0, 3, 0): slope plane runs from (-6, 0) to (6, 6) in world XY,
+        // i.e. local (-6, -3) to (6, 3) => -x + 2y <= 0 => normalized (-1/sqrt(5), 2/sqrt(5), 0, 0).
+        let inv = 1.0 / 5.0f64.sqrt();
+        let mut ramp = make_part(
+            "Workspace.HullRamp",
+            "MeshPart",
+            (0.0, 3.0, 0.0),
+            (12.0, 6.0, 8.0),
+        );
+        ramp.collision_hulls = Some(vec![LocalBox {
+            min: Vec3 {
+                x: -6.0,
+                y: -3.0,
+                z: -4.0,
+            },
+            max: Vec3 {
+                x: 6.0,
+                y: 3.0,
+                z: 4.0,
+            },
+            planes: Some(vec![[-inv, 2.0 * inv, 0.0, 0.0]]),
+        }]);
+        let platform = make_part("Workspace.Top", "Part", (10.0, 5.5, 0.0), (8.0, 1.0, 8.0));
+
+        let obb = Obb::from_part_hulls(&ramp).into_iter().next().unwrap();
+        // Exact sloped heights (not flat y = 6.0).
+        let y_lo = obb.top_y_at(-4.0, 0.0).expect("hit low ramp");
+        let y_mid = obb.top_y_at(0.0, 0.0).expect("hit mid ramp");
+        let y_hi = obb.top_y_at(4.0, 0.0).expect("hit high ramp");
+        assert!((y_lo - 1.0).abs() < 1e-4, "y_lo={y_lo}");
+        assert!((y_mid - 3.0).abs() < 1e-4, "y_mid={y_mid}");
+        assert!((y_hi - 5.0).abs() < 1e-4, "y_hi={y_hi}");
+
+        // Empty air above the low end (inside the AABB!) must not block a capsule.
+        // Slope normal is (-1/sqrt(5), 2/sqrt(5), 0); at step_height=1.5 above foot_y=1.0
+        // the perpendicular clearance is 1.5 * 2/sqrt(5) = 1.34 > radius (1.0).
+        assert!(!obb.blocks_capsule(-4.0, 0.0, 1.0, 1.0, 1.5, 5.0));
+        // Inside the solid lower half must block.
+        assert!(obb.blocks_capsule(4.0, 0.0, 0.0, 1.0, 1.0, 4.0));
+
+        // VoxelNavMesh3D must walk smoothly up the convex hull ramp to the top platform.
+        let opts = PlanOptions {
+            mode: NavMode::NavMesh3D,
+            cell_size: 1.5,
+            ..PlanOptions::default()
+        };
+        let res = plan_from_world(
+            Vec3 {
+                x: -12.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            Vec3 {
+                x: 10.0,
+                y: 6.0,
+                z: 0.0,
+            },
+            &[floor, ramp, platform],
+            &[],
+            Some(0),
+            None,
+            &opts,
+        );
+        assert!(res.found, "should walk up convex hull ramp");
+        assert!(
+            res.waypoints
+                .iter()
+                .any(|w| w.y > 1.5 && w.y < 5.0 && w.x > -6.0 && w.x < 6.0),
+            "expected intermediate slope waypoints: {:?}",
+            res.waypoints
+        );
+    }
+
+    #[test]
+    fn navmesh3d_auto_expands_window_to_find_distant_bridge() {
+        // Player at (0, 0, 0) directly beneath elevated tower top (0, 26, 0).
+        // No local ramp within 60 studs; a long bridge slopes from z=160 (y=0) up to z=0 (y=26).
+        let mut parts = vec![
+            make_part(
+                "Workspace.Ground",
+                "Part",
+                (0.0, -0.5, 80.0),
+                (80.0, 1.0, 220.0),
+            ),
+            make_part(
+                "Workspace.TowerTop",
+                "Part",
+                (0.0, 25.5, 0.0),
+                (14.0, 1.0, 14.0),
+            ),
+        ];
+        let steps = 16;
+        for i in 0..=steps {
+            let t = i as f64 / steps as f64;
+            let z = 160.0 - t * 152.0; // 160 -> 8
+            let top_y = t * 26.0;
+            let h = 2.0;
+            parts.push(make_part(
+                &format!("Workspace.BridgeStep{i}"),
+                "Part",
+                (0.0, top_y - h * 0.5, z),
+                (10.0, h, 14.0),
+            ));
+        }
+
+        let opts = PlanOptions {
+            mode: NavMode::NavMesh3D,
+            cell_size: 2.0,
+            bounds_pad: 24.0,
+            allow_partial: true,
+            ..PlanOptions::default()
+        };
+        let res = plan_from_world(
+            Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            Vec3 {
+                x: 0.0,
+                y: 26.0,
+                z: 0.0,
+            },
+            &parts,
+            &[],
+            Some(0),
+            None,
+            &opts,
+        );
+        assert!(
+            res.found,
+            "should find bridge route via auto-expanded window"
+        );
+        assert!(
+            !res.partial,
+            "expected exact bridge route, not partial frontier"
+        );
+        assert!(
+            res.waypoints.iter().any(|w| w.z > 120.0),
+            "expected route to go out to distant bridge entrance near z=160: {:?}",
+            res.waypoints
+        );
+        assert!(
+            (res.waypoints.last().unwrap().y - 26.0).abs() < 1.5,
+            "expected route to reach tower top y=26: {:?}",
             res.waypoints
         );
     }

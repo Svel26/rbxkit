@@ -20,17 +20,21 @@ use crate::props;
 /// Pointers below this are null-ish (matches `props.rs`).
 const MIN_VALID_PTR: u64 = 0x1000;
 /// Default cap on returned parts per snapshot.
-pub const DEFAULT_MAX_PARTS: usize = 2000;
+pub const DEFAULT_MAX_PARTS: usize = 8000;
 /// Default cap on returned terrain voxels per snapshot.
-pub const DEFAULT_MAX_VOXELS: usize = 20_000;
+pub const DEFAULT_MAX_VOXELS: usize = 40_000;
 /// Safety cap on total instance nodes visited during one snapshot.
-const MAX_VISITED_NODES: usize = 100_000;
+const MAX_VISITED_NODES: usize = 400_000;
 /// Maximum number of collision groups in Roblox's 32-bit mask table.
 const MAX_COLLISION_GROUPS: usize = 32;
 /// Stride between SSO strings inside `CollisionGroupTable`.
 const COLLISION_GROUP_NAME_STRIDE: u64 = 0x20;
 /// Maximum convex hull children accepted on one `TriangleMeshPart`.
-const MAX_HULL_CHILDREN: usize = 256;
+const MAX_HULL_CHILDREN: usize = 512;
+/// Maximum vertices decoded from one convex hull child's `FourVectors` buffer.
+const MAX_HULL_VERTICES: usize = 512;
+/// Maximum non-AABB half-space planes retained per convex hull child.
+const MAX_HULL_PLANES: usize = 48;
 /// Terrain voxel edge length in studs.
 const VOXEL_SIZE: f64 = 4.0;
 /// Voxels per side of a `SmoothGrid` MIP-0 chunk.
@@ -75,18 +79,30 @@ impl CollisionGroupTable {
     }
 }
 
-/// Local-space axis-aligned bounding box of a convex hull child.
+/// Local-space bounding box (and optional exact convex polyhedron half-space
+/// planes) of a convex hull child.
+///
+/// Each plane `[nx, ny, nz, d]` is in **part-local stud space** with outward
+/// unit normal `(nx, ny, nz)` such that `nx*x + ny*y + nz*z <= d` is inside.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalBox {
     pub min: Vec3,
     pub max: Vec3,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planes: Option<Vec<[f64; 4]>>,
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
 }
 
 /// Compact world-space snapshot of a single `BasePart` (or subclass).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PartSnapshot {
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub addr: u64,
     pub path: String,
     pub class: String,
     pub position: Vec3,
@@ -117,9 +133,11 @@ const MOTION_STALE_TTL_S: f64 = 10.0;
 
 /// Tracks part positions across snapshots to estimate linear velocity.
 /// Works for both physics-driven parts and anchored CFrame-tweened platforms.
+/// Keyed by instance memory address when non-zero (falls back to path for synthetic tests)
+/// so duplicate-named sibling parts never hallucinate fake velocities.
 #[derive(Debug, Default)]
 pub struct MotionTracker {
-    prev: HashMap<String, (Vec3, Instant)>,
+    prev: HashMap<(u64, String), (Vec3, Instant)>,
 }
 
 impl MotionTracker {
@@ -131,9 +149,18 @@ impl MotionTracker {
         self.prev.is_empty()
     }
 
+    fn key_for(part: &PartSnapshot) -> (u64, String) {
+        if part.addr != 0 {
+            (part.addr, String::new())
+        } else {
+            (0, part.path.clone())
+        }
+    }
+
     pub fn update(&mut self, parts: &mut [PartSnapshot], now: Instant) {
         for part in parts.iter_mut() {
-            if let Some(&(old_pos, old_t)) = self.prev.get(&part.path) {
+            let key = Self::key_for(part);
+            if let Some(&(old_pos, old_t)) = self.prev.get(&key) {
                 let dt = now.duration_since(old_t).as_secs_f64();
                 if (MOTION_MIN_DT_S..=MOTION_MAX_DT_S).contains(&dt) {
                     let vx = (part.position.x - old_pos.x) / dt;
@@ -155,7 +182,7 @@ impl MotionTracker {
                     }
                 }
             }
-            self.prev.insert(part.path.clone(), (part.position, now));
+            self.prev.insert(key, (part.position, now));
         }
         self.prev
             .retain(|_, (_, t)| now.duration_since(*t).as_secs_f64() <= MOTION_STALE_TTL_S);
@@ -252,6 +279,9 @@ struct MeshGeomOffsets {
     child_margin: u64,
     child_aabb_min: u64,
     child_aabb_max: u64,
+    child_num_vertices: Option<u64>,
+    child_vertices_ptr: Option<u64>,
+    child_num_vertex_blocks: Option<u64>,
 }
 
 impl MeshGeomOffsets {
@@ -275,6 +305,9 @@ impl MeshGeomOffsets {
             child_margin: get("ChildMargin")?,
             child_aabb_min: get("ChildAabbMin")?,
             child_aabb_max: get("ChildAabbMax")?,
+            child_num_vertices: get("ChildNumVertices"),
+            child_vertices_ptr: get("ChildVerticesPtr"),
+            child_num_vertex_blocks: get("ChildNumVertexBlocks"),
         })
     }
 }
@@ -338,6 +371,14 @@ fn resolve_part_field_addr(instance: u64, prim: u64, prop: Option<&PropertyOffse
 
 fn f32_at_le(buf: &[u8], off: usize) -> f32 {
     f32::from_le_bytes(buf[off..off + 4].try_into().expect("4-byte slice"))
+}
+
+fn u32_at_le(buf: &[u8], off: usize) -> u32 {
+    u32::from_le_bytes(buf[off..off + 4].try_into().expect("4-byte slice"))
+}
+
+fn u64_at_le(buf: &[u8], off: usize) -> u64 {
+    u64::from_le_bytes(buf[off..off + 8].try_into().expect("8-byte slice"))
 }
 
 fn read_bytes_array<const N: usize, R: MemReader>(mem: &R, addr: u64) -> Option<[u8; N]> {
@@ -407,11 +448,335 @@ pub fn read_collision_groups<R: MemReader>(
     Ok(CollisionGroupTable { groups })
 }
 
+/// Per-snapshot cache of decoded convex hulls keyed by
+/// `(compound_addr, sx.to_bits(), sy.to_bits(), sz.to_bits())`.
+type HullCache = HashMap<(u64, u32, u32, u32), Option<Vec<LocalBox>>>;
+
+#[inline]
+fn v3_sub(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 {
+        x: a.x - b.x,
+        y: a.y - b.y,
+        z: a.z - b.z,
+    }
+}
+
+#[inline]
+fn v3_dot(a: Vec3, b: Vec3) -> f64 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+#[inline]
+fn v3_cross(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 {
+        x: a.y * b.z - a.z * b.y,
+        y: a.z * b.x - a.x * b.z,
+        z: a.x * b.y - a.y * b.x,
+    }
+}
+
+#[inline]
+fn v3_norm2(a: Vec3) -> f64 {
+    v3_dot(a, a)
+}
+
+/// Build minimal outward half-space planes `[nx, ny, nz, d]` from convex hull
+/// vertices in part-local stud space, stripping redundant AABB faces.
+///
+/// Returns `None` when the hull is degenerate, coplanar, or already an exact
+/// axis-aligned box matching `aabb_min..=aabb_max`.
+pub(crate) fn convex_hull_planes(
+    raw_pts: &[Vec3],
+    aabb_min: Vec3,
+    aabb_max: Vec3,
+) -> Option<Vec<[f64; 4]>> {
+    let mut pts: Vec<Vec3> = Vec::with_capacity(raw_pts.len());
+    for &p in raw_pts {
+        if !p.x.is_finite() || !p.y.is_finite() || !p.z.is_finite() {
+            return None;
+        }
+        if pts.iter().all(|&q| v3_norm2(v3_sub(p, q)) > 1e-8) {
+            pts.push(p);
+        }
+    }
+    if pts.len() < 4 {
+        return None;
+    }
+
+    let dx = aabb_max.x - aabb_min.x;
+    let dy = aabb_max.y - aabb_min.y;
+    let dz = aabb_max.z - aabb_min.z;
+    let diag = (dx * dx + dy * dy + dz * dz).sqrt();
+    if !diag.is_finite() || diag < 1e-5 {
+        return None;
+    }
+    let eps = 1e-5 * diag;
+
+    // Initial non-degenerate tetrahedron.
+    let mut best_pair = (0usize, 0usize);
+    let mut best_d2 = -1.0f64;
+    for axis in 0..3 {
+        let coord = |p: &Vec3| match axis {
+            0 => p.x,
+            1 => p.y,
+            _ => p.z,
+        };
+        let lo = (0..pts.len()).min_by(|&a, &b| coord(&pts[a]).total_cmp(&coord(&pts[b])))?;
+        let hi = (0..pts.len()).max_by(|&a, &b| coord(&pts[a]).total_cmp(&coord(&pts[b])))?;
+        let d2 = v3_norm2(v3_sub(pts[hi], pts[lo]));
+        if d2 > best_d2 {
+            best_d2 = d2;
+            best_pair = (lo, hi);
+        }
+    }
+    if best_d2 < eps * eps {
+        return None;
+    }
+    let (i0, i1) = best_pair;
+    let e01 = v3_sub(pts[i1], pts[i0]);
+    let i2 = (0..pts.len()).max_by(|&a, &b| {
+        let da = v3_norm2(v3_cross(v3_sub(pts[a], pts[i0]), e01));
+        let db = v3_norm2(v3_cross(v3_sub(pts[b], pts[i0]), e01));
+        da.total_cmp(&db)
+    })?;
+    let n012_raw = v3_cross(e01, v3_sub(pts[i2], pts[i0]));
+    let n012_len = v3_norm2(n012_raw).sqrt();
+    if n012_len < 1e-7 * diag * diag {
+        return None;
+    }
+    let n012 = Vec3 {
+        x: n012_raw.x / n012_len,
+        y: n012_raw.y / n012_len,
+        z: n012_raw.z / n012_len,
+    };
+    let i3 = (0..pts.len()).max_by(|&a, &b| {
+        v3_dot(v3_sub(pts[a], pts[i0]), n012)
+            .abs()
+            .total_cmp(&v3_dot(v3_sub(pts[b], pts[i0]), n012).abs())
+    })?;
+    if v3_dot(v3_sub(pts[i3], pts[i0]), n012).abs() < eps {
+        return None;
+    }
+
+    let centroid = Vec3 {
+        x: 0.25 * (pts[i0].x + pts[i1].x + pts[i2].x + pts[i3].x),
+        y: 0.25 * (pts[i0].y + pts[i1].y + pts[i2].y + pts[i3].y),
+        z: 0.25 * (pts[i0].z + pts[i1].z + pts[i2].z + pts[i3].z),
+    };
+
+    #[derive(Clone, Copy)]
+    struct Face {
+        a: usize,
+        b: usize,
+        c: usize,
+        n: Vec3,
+        d: f64,
+    }
+
+    let make_face = |mut a: usize, mut b: usize, mut c: usize| -> Option<Face> {
+        let cr = v3_cross(v3_sub(pts[b], pts[a]), v3_sub(pts[c], pts[a]));
+        let l = v3_norm2(cr).sqrt();
+        if l < 1e-11 {
+            return None;
+        }
+        let mut n = Vec3 {
+            x: cr.x / l,
+            y: cr.y / l,
+            z: cr.z / l,
+        };
+        if v3_dot(n, v3_sub(centroid, pts[a])) > 0.0 {
+            std::mem::swap(&mut b, &mut c);
+            n = Vec3 {
+                x: -n.x,
+                y: -n.y,
+                z: -n.z,
+            };
+        }
+        let d = v3_dot(n, pts[a]);
+        let _ = &mut a;
+        Some(Face { a, b, c, n, d })
+    };
+
+    let mut faces: Vec<Face> = Vec::with_capacity(64);
+    for (a, b, c) in [(i0, i1, i2), (i0, i1, i3), (i0, i2, i3), (i1, i2, i3)] {
+        if let Some(f) = make_face(a, b, c) {
+            faces.push(f);
+        }
+    }
+    let mut used = vec![false; pts.len()];
+    used[i0] = true;
+    used[i1] = true;
+    used[i2] = true;
+    used[i3] = true;
+
+    let mut vis_edges: HashSet<(usize, usize)> = HashSet::new();
+    for _ in 0..pts.len() {
+        let mut best_p: Option<usize> = None;
+        let mut best_dist = eps;
+        for (pi, &p) in pts.iter().enumerate() {
+            if used[pi] {
+                continue;
+            }
+            for f in &faces {
+                let dist = v3_dot(f.n, p) - f.d;
+                if dist > best_dist {
+                    best_dist = dist;
+                    best_p = Some(pi);
+                }
+            }
+        }
+        let Some(pivot) = best_p else {
+            break;
+        };
+        used[pivot] = true;
+        let p = pts[pivot];
+
+        vis_edges.clear();
+        let mut keep: Vec<Face> = Vec::with_capacity(faces.len() + 8);
+        let mut any_vis = false;
+        for f in faces {
+            if v3_dot(f.n, p) - f.d > eps * 0.25 {
+                any_vis = true;
+                vis_edges.insert((f.a, f.b));
+                vis_edges.insert((f.b, f.c));
+                vis_edges.insert((f.c, f.a));
+            } else {
+                keep.push(f);
+            }
+        }
+        if !any_vis {
+            faces = keep;
+            continue;
+        }
+        for &(u, v) in &vis_edges {
+            if !vis_edges.contains(&(v, u)) {
+                if let Some(nf) = make_face(u, v, pivot) {
+                    keep.push(nf);
+                }
+            }
+        }
+        faces = keep;
+    }
+
+    // Merge near-coplanar face normals (~3.5°: cos > 0.998) and compute exact
+    // supporting offset over all original raw_pts so no vertex is ever clipped.
+    let mut merged: Vec<[f64; 4]> = Vec::new();
+    for f in faces {
+        if merged
+            .iter()
+            .any(|m| m[0] * f.n.x + m[1] * f.n.y + m[2] * f.n.z > 0.998)
+        {
+            continue;
+        }
+        let d = raw_pts
+            .iter()
+            .map(|&p| v3_dot(f.n, p))
+            .fold(f64::NEG_INFINITY, f64::max);
+        merged.push([f.n.x, f.n.y, f.n.z, d]);
+    }
+
+    // Strip redundant axis-aligned AABB faces.
+    let mn = [aabb_min.x, aabb_min.y, aabb_min.z];
+    let mx = [aabb_max.x, aabb_max.y, aabb_max.z];
+    let mut filtered: Vec<[f64; 4]> = merged
+        .into_iter()
+        .filter(|pl| {
+            for k in 0..3 {
+                if pl[k].abs() > 0.9995 {
+                    let expected = if pl[k] > 0.0 { mx[k] } else { -mn[k] };
+                    if (pl[3] - expected).abs() < 1e-2 {
+                        return false;
+                    }
+                }
+            }
+            true
+        })
+        .collect();
+
+    if filtered.is_empty() {
+        return None;
+    }
+    if filtered.len() > MAX_HULL_PLANES {
+        let shave = |pl: &[f64; 4]| {
+            let corner_dot = (0..3)
+                .map(|k| (if pl[k] > 0.0 { mx[k] } else { mn[k] }) * pl[k])
+                .sum::<f64>();
+            corner_dot - pl[3]
+        };
+        filtered.sort_by(|a, b| shave(b).total_cmp(&shave(a)));
+        filtered.truncate(MAX_HULL_PLANES);
+    }
+    Some(filtered)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn read_child_hull_planes<R: MemReader>(
+    mem: &R,
+    mg: &MeshGeomOffsets,
+    ch: &[u8],
+    sx: f64,
+    sy: f64,
+    sz: f64,
+    aabb_min: Vec3,
+    aabb_max: Vec3,
+) -> Option<Vec<[f64; 4]>> {
+    let nv_off = mg.child_num_vertices? as usize;
+    let vp_off = mg.child_vertices_ptr? as usize;
+    let nb_off = mg.child_num_vertex_blocks? as usize;
+    if nv_off + 4 > ch.len() || vp_off + 8 > ch.len() || nb_off + 8 > ch.len() {
+        return None;
+    }
+
+    let nverts = u32_at_le(ch, nv_off) as usize;
+    let vptr = u64_at_le(ch, vp_off);
+    let nblocks = u64_at_le(ch, nb_off) as usize;
+    if !(4..=MAX_HULL_VERTICES).contains(&nverts)
+        || nblocks != nverts.div_ceil(4)
+        || vptr < MIN_VALID_PTR
+    {
+        return None;
+    }
+
+    // Havok FourVectors: 48 bytes per block = [x0..x3, y0..y3, z0..z3] as f32.
+    let byte_len = nblocks.checked_mul(48)?;
+    let mut raw = vec![0u8; byte_len];
+    mem.read_bytes(vptr, &mut raw).ok()?;
+
+    let mut verts = Vec::with_capacity(nverts);
+    'outer: for bi in 0..nblocks {
+        let base = bi * 48;
+        for k in 0..4 {
+            let x = f64::from(f32_at_le(&raw, base + k * 4)) * sx;
+            let y = f64::from(f32_at_le(&raw, base + 16 + k * 4)) * sy;
+            let z = f64::from(f32_at_le(&raw, base + 32 + k * 4)) * sz;
+            if !x.is_finite()
+                || !y.is_finite()
+                || !z.is_finite()
+                || x < aabb_min.x - 0.5
+                || x > aabb_max.x + 0.5
+                || y < aabb_min.y - 0.5
+                || y > aabb_max.y + 0.5
+                || z < aabb_min.z - 0.5
+                || z > aabb_max.z + 0.5
+            {
+                return None;
+            }
+            verts.push(Vec3 { x, y, z });
+            if verts.len() == nverts {
+                break 'outer;
+            }
+        }
+    }
+
+    convex_hull_planes(&verts, aabb_min, aabb_max)
+}
+
 fn read_collision_hulls<R: MemReader>(
     mem: &R,
     po: &PartOffsets,
     prim: u64,
     part_size: Vec3,
+    hull_cache: &mut HullCache,
 ) -> Option<Vec<LocalBox>> {
     let mg = po.mesh_geom.as_ref()?;
     let geom_slot = resolve_part_field_addr(0, prim, po.geometry.as_ref())?;
@@ -457,87 +822,107 @@ fn read_collision_hulls<R: MemReader>(
     if compound < MIN_VALID_PTR {
         return None;
     }
-    let beg = mem.read_u64(compound + mg.children_begin).ok()?;
-    let end = mem.read_u64(compound + mg.children_end).ok()?;
-    let stride = mg.child_stride as usize;
-    if beg < MIN_VALID_PTR || end <= beg {
-        return None;
-    }
-    let byte_len = (end - beg) as usize;
-    if !byte_len.is_multiple_of(stride) {
-        return None;
-    }
-    let count = byte_len / stride;
-    if count == 0 || count > MAX_HULL_CHILDREN {
-        return None;
-    }
-    let min_off = mg.child_aabb_min as usize;
-    let max_off = mg.child_aabb_max as usize;
-    let margin_off = mg.child_margin as usize;
-    if min_off + 12 > stride || max_off + 12 > stride || margin_off + 4 > stride {
-        return None;
+
+    let cache_key = (
+        compound,
+        (sx as f32).to_bits(),
+        (sy as f32).to_bits(),
+        (sz as f32).to_bits(),
+    );
+    if let Some(cached) = hull_cache.get(&cache_key) {
+        return cached.clone();
     }
 
-    let mut raw = vec![0u8; byte_len];
-    mem.read_bytes(beg, &mut raw).ok()?;
+    let decoded = (|| {
+        let beg = mem.read_u64(compound + mg.children_begin).ok()?;
+        let end = mem.read_u64(compound + mg.children_end).ok()?;
+        let stride = mg.child_stride as usize;
+        if beg < MIN_VALID_PTR || end <= beg {
+            return None;
+        }
+        let byte_len = (end - beg) as usize;
+        if !byte_len.is_multiple_of(stride) {
+            return None;
+        }
+        let count = byte_len / stride;
+        if count == 0 || count > MAX_HULL_CHILDREN {
+            return None;
+        }
+        let min_off = mg.child_aabb_min as usize;
+        let max_off = mg.child_aabb_max as usize;
+        let margin_off = mg.child_margin as usize;
+        if min_off + 12 > stride || max_off + 12 > stride || margin_off + 4 > stride {
+            return None;
+        }
 
-    let mut hulls = Vec::with_capacity(count);
-    for i in 0..count {
-        let ch = &raw[i * stride..(i + 1) * stride];
-        let margin = f64::from(f32_at_le(ch, margin_off));
-        let margin = if margin.is_finite() && (0.0..1.0).contains(&margin) {
-            margin
-        } else {
-            0.0
-        };
-        let min_rx = f64::from(f32_at_le(ch, min_off));
-        let min_ry = f64::from(f32_at_le(ch, min_off + 4));
-        let min_rz = f64::from(f32_at_le(ch, min_off + 8));
-        let max_rx = f64::from(f32_at_le(ch, max_off));
-        let max_ry = f64::from(f32_at_le(ch, max_off + 4));
-        let max_rz = f64::from(f32_at_le(ch, max_off + 8));
-        if ![min_rx, min_ry, min_rz, max_rx, max_ry, max_rz]
-            .iter()
-            .all(|v| v.is_finite())
-        {
-            continue;
-        }
-        let (ax, bx) = if min_rx + margin < max_rx - margin {
-            ((min_rx + margin) * sx, (max_rx - margin) * sx)
-        } else {
-            (min_rx * sx, max_rx * sx)
-        };
-        let (ay, by) = if min_ry + margin < max_ry - margin {
-            ((min_ry + margin) * sy, (max_ry - margin) * sy)
-        } else {
-            (min_ry * sy, max_ry * sy)
-        };
-        let (az, bz) = if min_rz + margin < max_rz - margin {
-            ((min_rz + margin) * sz, (max_rz - margin) * sz)
-        } else {
-            (min_rz * sz, max_rz * sz)
-        };
-        if bx <= ax || by <= ay || bz <= az {
-            continue;
-        }
-        hulls.push(LocalBox {
-            min: Vec3 {
+        let mut raw = vec![0u8; byte_len];
+        mem.read_bytes(beg, &mut raw).ok()?;
+
+        let mut hulls = Vec::with_capacity(count);
+        for i in 0..count {
+            let ch = &raw[i * stride..(i + 1) * stride];
+            let margin = f64::from(f32_at_le(ch, margin_off));
+            let margin = if margin.is_finite() && (0.0..1.0).contains(&margin) {
+                margin
+            } else {
+                0.0
+            };
+            let min_rx = f64::from(f32_at_le(ch, min_off));
+            let min_ry = f64::from(f32_at_le(ch, min_off + 4));
+            let min_rz = f64::from(f32_at_le(ch, min_off + 8));
+            let max_rx = f64::from(f32_at_le(ch, max_off));
+            let max_ry = f64::from(f32_at_le(ch, max_off + 4));
+            let max_rz = f64::from(f32_at_le(ch, max_off + 8));
+            if ![min_rx, min_ry, min_rz, max_rx, max_ry, max_rz]
+                .iter()
+                .all(|v| v.is_finite())
+            {
+                continue;
+            }
+            let (ax, bx) = if min_rx + margin < max_rx - margin {
+                ((min_rx + margin) * sx, (max_rx - margin) * sx)
+            } else {
+                (min_rx * sx, max_rx * sx)
+            };
+            let (ay, by) = if min_ry + margin < max_ry - margin {
+                ((min_ry + margin) * sy, (max_ry - margin) * sy)
+            } else {
+                (min_ry * sy, max_ry * sy)
+            };
+            let (az, bz) = if min_rz + margin < max_rz - margin {
+                ((min_rz + margin) * sz, (max_rz - margin) * sz)
+            } else {
+                (min_rz * sz, max_rz * sz)
+            };
+            if bx <= ax || by <= ay || bz <= az {
+                continue;
+            }
+            let aabb_min = Vec3 {
                 x: ax,
                 y: ay,
                 z: az,
-            },
-            max: Vec3 {
+            };
+            let aabb_max = Vec3 {
                 x: bx,
                 y: by,
                 z: bz,
-            },
-        });
-    }
-    if hulls.is_empty() {
-        None
-    } else {
-        Some(hulls)
-    }
+            };
+            let planes = read_child_hull_planes(mem, mg, ch, sx, sy, sz, aabb_min, aabb_max);
+            hulls.push(LocalBox {
+                min: aabb_min,
+                max: aabb_max,
+                planes,
+            });
+        }
+        if hulls.is_empty() {
+            None
+        } else {
+            Some(hulls)
+        }
+    })();
+
+    hull_cache.insert(cache_key, decoded.clone());
+    decoded
 }
 
 fn fidelity_name(val: u8) -> Option<&'static str> {
@@ -547,10 +932,12 @@ fn fidelity_name(val: u8) -> Option<&'static str> {
         .map(|(_, name)| *name)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn read_part_snapshot<R: MemReader>(
     mem: &R,
     po: &PartOffsets,
     cg_table: Option<&CollisionGroupTable>,
+    hull_cache: &mut HullCache,
     addr: u64,
     path: String,
     class: String,
@@ -646,7 +1033,7 @@ fn read_part_snapshot<R: MemReader>(
             .map(|b| b[0]);
         let fid_name = fid_raw.and_then(fidelity_name).map(str::to_string);
         let hulls = if query.include_hulls && fid_raw != Some(2) {
-            read_collision_hulls(mem, po, prim, size)
+            read_collision_hulls(mem, po, prim, size, hull_cache)
         } else {
             None
         };
@@ -656,6 +1043,7 @@ fn read_part_snapshot<R: MemReader>(
     };
 
     Some(PartSnapshot {
+        addr,
         path,
         class,
         position,
@@ -691,11 +1079,18 @@ pub fn collect_parts<R: MemReader>(
 
     let mut out = Vec::new();
     let mut visited = HashSet::new();
+    let mut hull_cache = HullCache::new();
     let mut stack: Vec<(u64, String)> = vec![(root_addr, root_path.to_string())];
     let mut visited_count = 0usize;
 
+    let collect_cap = if query.center.is_some() {
+        query.max_parts.saturating_mul(4).max(16_000)
+    } else {
+        query.max_parts
+    };
+
     while let Some((addr, path)) = stack.pop() {
-        if out.len() >= query.max_parts || visited_count >= MAX_VISITED_NODES {
+        if out.len() >= collect_cap || visited_count >= MAX_VISITED_NODES {
             break;
         }
         if !visited.insert(addr) {
@@ -713,13 +1108,14 @@ pub fn collect_parts<R: MemReader>(
                 mem,
                 &po,
                 cg_table.as_ref(),
+                &mut hull_cache,
                 addr,
                 path.clone(),
                 class,
                 query,
             ) {
                 out.push(snap);
-                if out.len() >= query.max_parts {
+                if out.len() >= collect_cap {
                     break;
                 }
             }
@@ -739,6 +1135,22 @@ pub fn collect_parts<R: MemReader>(
                     }
                 }
             }
+        }
+    }
+
+    if let Some(center) = query.center {
+        if out.len() > query.max_parts {
+            let surface_dist = |p: &PartSnapshot| {
+                let d = ((p.position.x - center.x).powi(2)
+                    + (p.position.y - center.y).powi(2)
+                    + (p.position.z - center.z).powi(2))
+                .sqrt();
+                let half_diag =
+                    0.5 * (p.size.x.powi(2) + p.size.y.powi(2) + p.size.z.powi(2)).sqrt();
+                (d - half_diag).max(0.0)
+            };
+            out.sort_by(|a, b| surface_dist(a).total_cmp(&surface_dist(b)));
+            out.truncate(query.max_parts);
         }
     }
 
@@ -854,15 +1266,12 @@ pub fn collect_terrain_voxels<R: MemReader>(
     let voxel_half_diag = (VOXEL_SIZE * 0.5) * 3.0_f64.sqrt();
     let chunk_world = f64::from(CHUNK_DIM) * VOXEL_SIZE;
 
-    let mut out = Vec::new();
+    // Stage 1: walk the SmoothGrid chunk linked list and collect matching chunk keys.
+    let mut chunks: Vec<(f64, u64, i32, i32, i32)> = Vec::new();
     let mut visited = HashSet::new();
     let mut cur = mem.read_u64(head)?;
 
-    while cur >= MIN_VALID_PTR
-        && cur != head
-        && visited.len() < max_chunks
-        && out.len() < query.max_voxels
-    {
+    while cur >= MIN_VALID_PTR && cur != head && visited.len() < max_chunks {
         if !visited.insert(cur) {
             break;
         }
@@ -878,7 +1287,7 @@ pub fn collect_terrain_voxels<R: MemReader>(
         let cy = i32::from_le_bytes(key_buf[4..8].try_into().expect("4 bytes"));
         let cz = i32::from_le_bytes(key_buf[8..12].try_into().expect("4 bytes"));
 
-        if let (Some(center), Some(radius)) = (query.center, query.radius) {
+        let chunk_dist = if let Some(center) = query.center {
             let min = Vec3 {
                 x: f64::from(cx) * chunk_world,
                 y: f64::from(cy) * chunk_world,
@@ -889,10 +1298,31 @@ pub fn collect_terrain_voxels<R: MemReader>(
                 y: min.y + chunk_world,
                 z: min.z + chunk_world,
             };
-            if dist_to_aabb(center, min, max) > radius {
-                cur = next;
-                continue;
+            let d = dist_to_aabb(center, min, max);
+            if let Some(radius) = query.radius {
+                if d > radius {
+                    cur = next;
+                    continue;
+                }
             }
+            d
+        } else {
+            0.0
+        };
+
+        chunks.push((chunk_dist, cur, cx, cy, cz));
+        cur = next;
+    }
+
+    if query.center.is_some() {
+        chunks.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+
+    // Stage 2: decode voxel strips nearest-chunk-first until max_voxels is reached.
+    let mut out = Vec::new();
+    for (_dist, cur, cx, cy, cz) in chunks {
+        if out.len() >= query.max_voxels {
+            break;
         }
 
         let (Ok(idx_ptr), Ok(data_ptr), Some(dim_b), Some(sub_b)) = (
@@ -901,26 +1331,22 @@ pub fn collect_terrain_voxels<R: MemReader>(
             read_bytes_array::<4, _>(mem, cur + dim_off),
             read_bytes_array::<4, _>(mem, cur + sub_cnt_off),
         ) else {
-            cur = next;
             continue;
         };
         let dim = u32::from_le_bytes(dim_b);
         let sub_cnt = u32::from_le_bytes(sub_b);
         if dim != CHUNK_DIM as u32 || idx_ptr < MIN_VALID_PTR || sub_cnt > MAX_SUB_STRIPS {
-            cur = next;
             continue;
         }
 
         let mut idx_buf = [0u8; 32 * 32 * 2];
         if mem.read_bytes(idx_ptr, &mut idx_buf).is_err() {
-            cur = next;
             continue;
         }
 
         let data_buf = if sub_cnt > 0 && data_ptr >= MIN_VALID_PTR {
             let mut buf = vec![0u8; sub_cnt as usize * 128];
             if mem.read_bytes(data_ptr, &mut buf).is_err() {
-                cur = next;
                 continue;
             }
             Some(buf)
@@ -1023,8 +1449,114 @@ pub fn collect_terrain_voxels<R: MemReader>(
                 }
             }
         }
+    }
 
-        cur = next;
+    Ok(out)
+}
+
+/// Snapshot of one `Model` containing a `Humanoid` (e.g., an enemy or character).
+///
+/// Unlike path-based lookups, [`collect_humanoids`] keys every entry by its
+/// exact memory address `addr`, so duplicate-named sibling models (such as ten
+/// `Bandit` or `Monkey` instances) are all returned with their true individual
+/// `health`, `max_health`, and `position`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HumanoidSnapshot {
+    pub addr: u64,
+    pub name: String,
+    pub path: String,
+    pub position: Vec3,
+    pub health: f64,
+    pub max_health: f64,
+}
+
+/// Collect direct child `Model`s under `root_path` that contain a `Humanoid`.
+///
+/// When `only_alive` is `true`, entries with `health <= 0.0` or fallen below
+/// `y <= -50.0` are excluded so callers never target dead corpses.
+pub fn collect_humanoids<R: MemReader>(
+    mem: &R,
+    offsets: &Offsets,
+    data_model: u64,
+    root_path: &str,
+    only_alive: bool,
+) -> Result<Vec<HumanoidSnapshot>> {
+    let root_addr = datamodel::resolve_path(mem, offsets, data_model, root_path)?;
+    let children = datamodel::read_children(mem, offsets, root_addr)?;
+    let mut out = Vec::with_capacity(children.len());
+
+    for child_addr in children {
+        let Ok(name) = datamodel::read_name(mem, offsets, child_addr) else {
+            continue;
+        };
+        let Ok(sub_children) = datamodel::read_children(mem, offsets, child_addr) else {
+            continue;
+        };
+        let mut hum_addr: Option<u64> = None;
+        let mut root_part_addr: Option<u64> = None;
+        let mut fallback_part_addr: Option<u64> = None;
+
+        for sc in sub_children {
+            let Ok(sc_name) = datamodel::read_name(mem, offsets, sc) else {
+                continue;
+            };
+            if sc_name == "Humanoid" {
+                hum_addr = Some(sc);
+            } else if sc_name == "HumanoidRootPart" {
+                root_part_addr = Some(sc);
+            } else if fallback_part_addr.is_none()
+                && matches!(sc_name.as_str(), "Head" | "UpperTorso" | "Torso")
+            {
+                fallback_part_addr = Some(sc);
+            }
+        }
+
+        let (Some(h_addr), Some(p_addr)) = (hum_addr, root_part_addr.or(fallback_part_addr)) else {
+            continue;
+        };
+
+        let model_path = format!("{root_path}.{name}");
+        let hp = match props::read_property(mem, offsets, &model_path, h_addr, "Health") {
+            Ok(props::GetResult::Supported { value, .. }) => match value.as_f64() {
+                Some(v) if v.is_finite() => v,
+                _ => continue,
+            },
+            _ => continue,
+        };
+        let max_hp = match props::read_property(mem, offsets, &model_path, h_addr, "MaxHealth") {
+            Ok(props::GetResult::Supported { value, .. }) => value
+                .as_f64()
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or(100.0),
+            _ => 100.0,
+        };
+        let pos = match props::read_property(mem, offsets, &model_path, p_addr, "Position") {
+            Ok(props::GetResult::Supported { value, .. }) => {
+                let (Some(x), Some(y), Some(z)) = (
+                    value["x"].as_f64(),
+                    value["y"].as_f64(),
+                    value["z"].as_f64(),
+                ) else {
+                    continue;
+                };
+                Vec3 { x, y, z }
+            }
+            _ => continue,
+        };
+
+        if only_alive && (hp <= 0.0 || pos.y <= -50.0) {
+            continue;
+        }
+
+        out.push(HumanoidSnapshot {
+            addr: child_addr,
+            name,
+            path: model_path,
+            position: pos,
+            health: hp,
+            max_health: max_hp,
+        });
     }
 
     Ok(out)
@@ -1396,6 +1928,9 @@ mod tests {
         mg.insert("ChildrenEnd".into(), PropertyOffset::Direct(0x38));
         mg.insert("ChildStride".into(), PropertyOffset::Direct(0x80));
         mg.insert("ChildMargin".into(), PropertyOffset::Direct(0x10));
+        mg.insert("ChildNumVertices".into(), PropertyOffset::Direct(0x20));
+        mg.insert("ChildVerticesPtr".into(), PropertyOffset::Direct(0x28));
+        mg.insert("ChildNumVertexBlocks".into(), PropertyOffset::Direct(0x30));
         mg.insert("ChildAabbMin".into(), PropertyOffset::Direct(0x60));
         mg.insert("ChildAabbMax".into(), PropertyOffset::Direct(0x70));
         offsets.properties.insert("MeshGeometry".into(), mg);
@@ -1661,6 +2196,7 @@ mod tests {
         use std::time::Duration;
 
         let make = |path: &str, x: f64| PartSnapshot {
+            addr: 0,
             path: path.into(),
             class: "Part".into(),
             position: Vec3 { x, y: 3.0, z: 0.0 },
@@ -1703,5 +2239,439 @@ mod tests {
         assert_eq!(part_speed(&s2[1]), 0.0);
         assert!(s2[1].velocity.is_some());
         assert!(s2[2].velocity.is_none());
+    }
+
+    #[test]
+    fn motion_tracker_ignores_duplicate_sibling_paths_with_distinct_addrs() {
+        use std::time::Duration;
+
+        let make = |addr: u64, x: f64| PartSnapshot {
+            addr,
+            path: "Workspace.Map.Part".into(),
+            class: "Part".into(),
+            position: Vec3 { x, y: 0.0, z: 0.0 },
+            rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            size: Vec3 {
+                x: 4.0,
+                y: 4.0,
+                z: 4.0,
+            },
+            transparency: 0.0,
+            anchored: true,
+            can_collide: Some(true),
+            collision_group_id: Some(0),
+            collision_group: None,
+            collision_fidelity: None,
+            collision_hulls: None,
+            velocity: None,
+        };
+
+        let mut tracker = MotionTracker::new();
+        let t0 = Instant::now();
+        let mut s1 = vec![make(0x1000, 0.0), make(0x2000, 100.0)];
+        tracker.update(&mut s1, t0);
+
+        let t1 = t0 + Duration::from_millis(100);
+        let mut s2 = vec![make(0x1000, 0.0), make(0x2000, 100.0)];
+        tracker.update(&mut s2, t1);
+
+        assert_eq!(part_speed(&s2[0]), 0.0);
+        assert_eq!(part_speed(&s2[1]), 0.0);
+    }
+
+    #[test]
+    fn collect_humanoids_distinguishes_duplicate_siblings_and_filters_dead() {
+        let mut wb = WorldBuilder::new();
+        wb.make_inst(0x10_0000, "DataModel", "DataModel");
+        wb.make_inst(0x11_0000, "Workspace", "Workspace");
+        wb.make_inst(0x12_0000, "Enemies", "Folder");
+        wb.set_children(0x10_0000, &[0x11_0000]);
+        wb.set_children(0x11_0000, &[0x12_0000]);
+
+        // Two sibling models both named "Monkey": one alive (hp=80), one dead (hp=0).
+        wb.make_inst(0x13_0000, "Monkey", "Model");
+        wb.make_inst(0x14_0000, "Humanoid", "Humanoid");
+        wb.make_part(
+            0x15_0000,
+            0x25_0000,
+            "HRP",
+            "Part",
+            [10.0, 20.0, 30.0],
+            [2.0, 2.0, 1.0],
+            0.0,
+            true,
+            false,
+        );
+        // Write heap string for 16-byte "HumanoidRootPart" (SSO cap is 15 bytes).
+        wb.mem.alloc(0xA0_0000, 0x20);
+        wb.mem.put(0xA0_0000, b"HumanoidRootPart\0");
+        wb.mem.set_u64(0x15_0000 + 0x68, 0xA0_0100);
+        wb.mem.alloc(0xA0_0100, 0x20);
+        wb.mem.set_u64(0xA0_0100, 0xA0_0000);
+        wb.mem.set_u64(0xA0_0100 + 0x10, 16);
+        wb.mem.set_u64(0xA0_0100 + 0x18, 31);
+        wb.set_children(0x13_0000, &[0x14_0000, 0x15_0000]);
+        wb.mem.set_f32(0x14_0000 + 0x184, 80.0);
+        wb.mem.set_f32(0x14_0000 + 0x188, 100.0);
+
+        wb.make_inst(0x16_0000, "Monkey", "Model");
+        wb.make_inst(0x17_0000, "Humanoid", "Humanoid");
+        wb.make_part(
+            0x18_0000,
+            0x28_0000,
+            "HRP",
+            "Part",
+            [5.0, 20.0, 5.0],
+            [2.0, 2.0, 1.0],
+            0.0,
+            true,
+            false,
+        );
+        wb.mem.set_u64(0x18_0000 + 0x68, 0xA0_0100);
+        wb.set_children(0x16_0000, &[0x17_0000, 0x18_0000]);
+        wb.mem.set_f32(0x17_0000 + 0x184, 0.0);
+        wb.mem.set_f32(0x17_0000 + 0x188, 100.0);
+
+        wb.set_children(0x12_0000, &[0x13_0000, 0x16_0000]);
+
+        let mut offsets = test_offsets();
+        offsets
+            .properties
+            .entry("BasePart".into())
+            .or_default()
+            .insert(
+                "Position".into(),
+                PropertyOffset::Via {
+                    offset: 0xD4,
+                    via: "Primitive".into(),
+                },
+            );
+        let mut hum = ClassProperties::new();
+        hum.insert("Health".into(), PropertyOffset::Direct(0x184));
+        hum.insert("MaxHealth".into(), PropertyOffset::Direct(0x188));
+        offsets.properties.insert("Humanoid".into(), hum);
+
+        let all =
+            collect_humanoids(&wb.mem, &offsets, 0x10_0000, "Workspace.Enemies", false).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_ne!(all[0].addr, all[1].addr);
+
+        let alive =
+            collect_humanoids(&wb.mem, &offsets, 0x10_0000, "Workspace.Enemies", true).unwrap();
+        assert_eq!(alive.len(), 1);
+        assert_eq!(alive[0].addr, 0x13_0000);
+        assert!((alive[0].health - 80.0).abs() < 1e-4);
+        assert!((alive[0].max_health - 100.0).abs() < 1e-4);
+        assert!((alive[0].position.x - 10.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn collect_parts_keeps_nearest_when_capped() {
+        let mut wb = WorldBuilder::new();
+        wb.make_inst(0x10_0000, "DataModel", "DataModel");
+        wb.make_inst(0x11_0000, "Workspace", "Workspace");
+        // DFS order: FarA, FarB appear BEFORE NearA, NearB.
+        wb.make_part(
+            0x12_0000,
+            0x22_0000,
+            "FarA",
+            "Part",
+            [120.0, 0.0, 0.0],
+            [2.0, 2.0, 2.0],
+            0.0,
+            true,
+            true,
+        );
+        wb.make_part(
+            0x13_0000,
+            0x23_0000,
+            "FarB",
+            "Part",
+            [95.0, 0.0, 0.0],
+            [2.0, 2.0, 2.0],
+            0.0,
+            true,
+            true,
+        );
+        wb.make_part(
+            0x14_0000,
+            0x24_0000,
+            "NearA",
+            "Part",
+            [5.0, 0.0, 0.0],
+            [2.0, 2.0, 2.0],
+            0.0,
+            true,
+            true,
+        );
+        wb.make_part(
+            0x15_0000,
+            0x25_0000,
+            "NearB",
+            "Part",
+            [12.0, 0.0, 0.0],
+            [2.0, 2.0, 2.0],
+            0.0,
+            true,
+            true,
+        );
+        wb.set_children(0x11_0000, &[0x12_0000, 0x13_0000, 0x14_0000, 0x15_0000]);
+        wb.set_children(0x10_0000, &[0x11_0000]);
+
+        let offsets = test_offsets();
+        let q = PartsQuery {
+            center: Some(Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            }),
+            radius: Some(200.0),
+            max_parts: 2,
+            ..Default::default()
+        };
+        let parts = collect_parts(&wb.mem, &offsets, 0x10_0000, &q).unwrap();
+        assert_eq!(parts.len(), 2);
+        let names: Vec<&str> = parts.iter().map(|p| p.path.as_str()).collect();
+        assert_eq!(names, vec!["Workspace.NearA", "Workspace.NearB"]);
+    }
+
+    #[test]
+    fn collect_terrain_voxels_decodes_nearest_chunks_first() {
+        let mut wb = WorldBuilder::new();
+        wb.make_inst(0x10_0000, "DataModel", "DataModel");
+        wb.make_inst(0x11_0000, "Workspace", "Workspace");
+        let ws_copy = wb.mem.regions.get(&0x11_0000).unwrap().clone();
+        let mut ws_big = vec![0u8; 0x600];
+        ws_big[..ws_copy.len()].copy_from_slice(&ws_copy);
+        wb.mem.regions.insert(0x11_0000, ws_big);
+        wb.make_inst(0x12_0000, "Terrain", "Terrain");
+        wb.set_children(0x11_0000, &[0x12_0000]);
+        wb.set_children(0x10_0000, &[0x11_0000]);
+
+        wb.mem.alloc(0x60_0000, 0x100);
+        wb.mem.alloc(0x61_0000, 0x40);
+        wb.mem.alloc(0x62_0000, 0x80); // Far chunk node (2, 0, 0) -> x in [256, 384]
+        wb.mem.alloc(0x63_0000, 0x80); // Near chunk node (0, 0, 0) -> x in [0, 128]
+        wb.mem.alloc(0x64_0000, 2048); // Far idx
+        wb.mem.alloc(0x65_0000, 2048); // Near idx
+        wb.mem.set_u64(0x12_0000 + 0x278, 0x60_0000);
+        wb.mem.set_u64(0x60_0000 + 0x30, 0x61_0000);
+        wb.mem.set_u64(0x60_0000 + 0x38, 2);
+
+        // Linked list order: head -> far_node -> near_node -> head
+        wb.mem.set_u64(0x61_0000, 0x62_0000);
+        wb.mem.set_u64(0x62_0000, 0x63_0000);
+        wb.mem.set_u64(0x63_0000, 0x61_0000);
+
+        // Far chunk (2, 0, 0)
+        wb.mem.put(0x62_0010, &2i32.to_le_bytes());
+        wb.mem.put(0x62_0014, &0i32.to_le_bytes());
+        wb.mem.put(0x62_0018, &0i32.to_le_bytes());
+        wb.mem.set_u64(0x62_0020, 0x64_0000);
+        wb.mem.set_u64(0x62_0028, 0);
+        wb.mem.put(0x62_0030, &32u32.to_le_bytes());
+        wb.mem.put(0x62_0034, &0u32.to_le_bytes());
+        wb.mem.put(0x64_0000, &8u16.to_le_bytes()); // Uniform Rock
+
+        // Near chunk (0, 0, 0)
+        wb.mem.put(0x63_0010, &0i32.to_le_bytes());
+        wb.mem.put(0x63_0014, &0i32.to_le_bytes());
+        wb.mem.put(0x63_0018, &0i32.to_le_bytes());
+        wb.mem.set_u64(0x63_0020, 0x65_0000);
+        wb.mem.set_u64(0x63_0028, 0);
+        wb.mem.put(0x63_0030, &32u32.to_le_bytes());
+        wb.mem.put(0x63_0034, &0u32.to_le_bytes());
+        wb.mem.put(0x65_0000, &2u16.to_le_bytes()); // Uniform Grass
+
+        let offsets = m5_offsets();
+        let q = TerrainQuery {
+            center: Some(Vec3 {
+                x: 10.0,
+                y: 2.0,
+                z: 2.0,
+            }),
+            radius: Some(400.0),
+            max_voxels: 10,
+            ..Default::default()
+        };
+        let voxels = collect_terrain_voxels(&wb.mem, &offsets, 0x10_0000, &q).unwrap();
+        assert_eq!(voxels.len(), 10);
+        assert!(voxels.iter().all(|v| v.material == "Grass" && v.x < 128.0));
+    }
+
+    fn write_four_vectors(wb: &mut WorldBuilder, addr: u64, verts: &[[f32; 3]]) {
+        let nblocks = verts.len().div_ceil(4);
+        wb.mem.alloc(addr, nblocks * 48);
+        for bi in 0..nblocks {
+            let base = addr + (bi * 48) as u64;
+            for k in 0..4 {
+                // Repeat last vertex into padding lanes (matches Havok layout).
+                let v = verts[(bi * 4 + k).min(verts.len() - 1)];
+                wb.mem.set_f32(base + (k * 4) as u64, v[0]);
+                wb.mem.set_f32(base + 16 + (k * 4) as u64, v[1]);
+                wb.mem.set_f32(base + 32 + (k * 4) as u64, v[2]);
+            }
+        }
+    }
+
+    #[test]
+    fn mesh_geometry_decodes_four_vectors_convex_hull_planes() {
+        let mut wb = WorldBuilder::new();
+        wb.make_inst(0x10_0000, "DataModel", "DataModel");
+        wb.make_inst(0x11_0000, "Workspace", "Workspace");
+        wb.make_part(
+            0x12_0000,
+            0x22_0000,
+            "TestMesh",
+            "UnionOperation",
+            [0.0, 6.0, 0.0],
+            [14.0, 12.0, 4.0],
+            0.0,
+            true,
+            true,
+        );
+        wb.mem.set_u8(0x12_0000 + 0x239, 3); // PreciseConvexDecomposition
+
+        wb.mem.alloc(0x50_0000, 0x100); // geom
+        wb.mem.alloc(0x51_0000, 0x100); // mesh_data
+        wb.mem.alloc(0x52_0000, 0x100); // compound
+        wb.mem.alloc(0x53_0000, 0x180); // 3 children (stride 0x80)
+        wb.mem.set_u64(0x22_0000 + 0x210, 0x50_0000);
+        wb.mem.set_f32(0x50_0008, 14.0);
+        wb.mem.set_f32(0x50_000C, 12.0);
+        wb.mem.set_f32(0x50_0010, 4.0);
+        wb.mem.set_u64(0x50_0020, 0x51_0000);
+        wb.mem.set_f32(0x50_0028, 1.0);
+        wb.mem.set_f32(0x50_002C, 1.0);
+        wb.mem.set_f32(0x50_0030, 1.0);
+        wb.mem.set_u64(0x51_0000, 0x52_0000);
+        wb.mem.set_u64(0x52_0030, 0x53_0000);
+        wb.mem.set_u64(0x52_0038, 0x53_0180);
+
+        // Child 0: Exact axis-aligned box -> planes should be None.
+        let box_verts = [
+            [-7.0f32, -6.0, -2.0],
+            [7.0, -6.0, -2.0],
+            [-7.0, 6.0, -2.0],
+            [7.0, 6.0, -2.0],
+            [-7.0, -6.0, 2.0],
+            [7.0, -6.0, 2.0],
+            [-7.0, 6.0, 2.0],
+            [7.0, 6.0, 2.0],
+        ];
+        write_four_vectors(&mut wb, 0x54_0000, &box_verts);
+
+        // Child 1: Mitered right arch leg (same shape as live Arch_Precise child[0]).
+        let miter_verts = [
+            [4.0f32, -6.0, -2.0],
+            [4.0, -6.0, 2.0],
+            [4.0, 2.0, -2.0],
+            [4.0, 2.0, 2.0],
+            [7.0, -6.0, -2.0],
+            [7.0, -6.0, 2.0],
+            [7.0, 6.0, -2.0],
+            [7.0, 6.0, 2.0],
+        ];
+        write_four_vectors(&mut wb, 0x55_0000, &miter_verts);
+
+        // Child 2: 5-vertex square pyramid (non-multiple of 4, tests padding lanes).
+        let pyr_verts = [
+            [-2.0f32, 0.0, -2.0],
+            [2.0, 0.0, -2.0],
+            [2.0, 0.0, 2.0],
+            [-2.0, 0.0, 2.0],
+            [0.0, 4.0, 0.0],
+        ];
+        write_four_vectors(&mut wb, 0x56_0000, &pyr_verts);
+
+        type HullSpec<'a> = (u64, &'a [f32; 3], &'a [f32; 3], usize, u64);
+        let specs: [HullSpec<'_>; 3] = [
+            (
+                0x54_0000,
+                &[-7.05, -6.05, -2.05],
+                &[7.05, 6.05, 2.05],
+                box_verts.len(),
+                2,
+            ),
+            (
+                0x55_0000,
+                &[3.95, -6.05, -2.05],
+                &[7.05, 6.05, 2.05],
+                miter_verts.len(),
+                2,
+            ),
+            (
+                0x56_0000,
+                &[-2.05, -0.05, -2.05],
+                &[2.05, 4.05, 2.05],
+                pyr_verts.len(),
+                2,
+            ),
+        ];
+        for (i, (vptr, mn, mx, nv, nb)) in specs.iter().enumerate() {
+            let base = 0x53_0000 + i as u64 * 0x80;
+            wb.mem.set_f32(base + 0x10, 0.05);
+            wb.mem.put(base + 0x20, &(*nv as u32).to_le_bytes());
+            wb.mem.set_u64(base + 0x28, *vptr);
+            wb.mem.set_u64(base + 0x30, *nb);
+            for k in 0..3 {
+                wb.mem.set_f32(base + 0x60 + (k * 4) as u64, mn[k]);
+                wb.mem.set_f32(base + 0x70 + (k * 4) as u64, mx[k]);
+            }
+        }
+
+        wb.set_children(0x11_0000, &[0x12_0000]);
+        wb.set_children(0x10_0000, &[0x11_0000]);
+
+        let offsets = m5_offsets();
+        let parts = collect_parts(&wb.mem, &offsets, 0x10_0000, &PartsQuery::default()).unwrap();
+        let hulls = parts[0].collision_hulls.as_ref().unwrap();
+        assert_eq!(hulls.len(), 3);
+
+        // Child 0: exact AABB box -> no extra planes.
+        assert!(hulls[0].planes.is_none());
+
+        // Child 1: single diagonal miter plane (-0.8, 0.6, 0.0, -2.0).
+        let p1 = hulls[1].planes.as_ref().expect("expected miter plane");
+        assert_eq!(p1.len(), 1);
+        assert!((p1[0][0] - (-0.8)).abs() < 1e-4);
+        assert!((p1[0][1] - 0.6).abs() < 1e-4);
+        assert!(p1[0][2].abs() < 1e-4);
+        assert!((p1[0][3] - (-2.0)).abs() < 1e-4);
+        // Every vertex satisfies n·v <= d.
+        for v in miter_verts {
+            let dot = p1[0][0] * v[0] as f64 + p1[0][1] * v[1] as f64 + p1[0][2] * v[2] as f64;
+            assert!(dot <= p1[0][3] + 1e-5);
+        }
+        // Empty corner (4, 6, 0) lies strictly outside.
+        let corner_dot = p1[0][0] * 4.0 + p1[0][1] * 6.0;
+        assert!(corner_dot > p1[0][3] + 1.0);
+
+        // Child 2: 5-vertex pyramid -> 4 slanted planes, base stripped.
+        let p2 = hulls[2].planes.as_ref().expect("expected pyramid planes");
+        assert_eq!(p2.len(), 4);
+        for pl in p2 {
+            for v in pyr_verts {
+                let dot = pl[0] * v[0] as f64 + pl[1] * v[1] as f64 + pl[2] * v[2] as f64;
+                assert!(dot <= pl[3] + 1e-5);
+            }
+        }
+
+        // Graceful fallback when the 3 vertex offsets are absent.
+        let mut fallback_offsets = m5_offsets();
+        let mg = fallback_offsets.properties.get_mut("MeshGeometry").unwrap();
+        mg.remove("ChildNumVertices");
+        mg.remove("ChildVerticesPtr");
+        mg.remove("ChildNumVertexBlocks");
+        let fb_parts = collect_parts(
+            &wb.mem,
+            &fallback_offsets,
+            0x10_0000,
+            &PartsQuery::default(),
+        )
+        .unwrap();
+        let fb_hulls = fb_parts[0].collision_hulls.as_ref().unwrap();
+        assert_eq!(fb_hulls.len(), 3);
+        assert!(fb_hulls.iter().all(|h| h.planes.is_none()));
     }
 }

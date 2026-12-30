@@ -21,11 +21,14 @@ use crate::input;
 use crate::memory::Memory;
 use crate::nav::{self, LivePlanRequest, NavMode, PlanOptions};
 use crate::offsets::{self, Offsets};
+use crate::physics::{self, CharacterPhysics, PhysicsWorld, SimState};
 use crate::project::{self, Vec3, Viewport};
 use crate::props;
 use crate::time::utc_now_rfc3339;
 use crate::vision::{self, CaptureRect, Capturer};
-use crate::world::{self, MotionTracker, PartsQuery, TerrainQuery};
+use crate::world::{
+    self, CollisionGroupTable, MotionTracker, PartSnapshot, PartsQuery, TerrainQuery, TerrainVoxel,
+};
 
 fn default_tolerance() -> u8 {
     15
@@ -83,6 +86,7 @@ pub struct Request {
 /// Supported session commands (`{"cmd": "...", ...}`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum RequestCmd {
     Ping,
     Reattach,
@@ -188,6 +192,8 @@ pub enum RequestCmd {
         #[serde(default)]
         radius: Option<f64>,
         #[serde(default)]
+        bounds_pad: Option<f64>,
+        #[serde(default)]
         exclude: Option<Vec<String>>,
         #[serde(default)]
         collider_group: Option<u8>,
@@ -203,6 +209,38 @@ pub enum RequestCmd {
         dynamic_window_ms: u64,
         #[serde(default)]
         predict_horizon_s: Option<f64>,
+        #[serde(default)]
+        allow_partial: bool,
+        #[serde(default)]
+        allow_double_jump: bool,
+        #[serde(default)]
+        water_level: Option<f64>,
+        #[serde(default)]
+        max_window: Option<f64>,
+        #[serde(default)]
+        blocked_points: Vec<[f64; 3]>,
+    },
+    PredictMove {
+        waypoint: [f64; 3],
+        #[serde(default)]
+        horizon_s: Option<f64>,
+        #[serde(default)]
+        walk_speed: Option<f64>,
+        #[serde(default)]
+        radius: Option<f64>,
+        #[serde(default)]
+        exclude: Option<Vec<String>>,
+        #[serde(default)]
+        player_name: Option<String>,
+        #[serde(default = "default_true")]
+        include_terrain: bool,
+        #[serde(default = "default_true")]
+        include_hulls: bool,
+    },
+    Humanoids {
+        root: String,
+        #[serde(default = "default_true")]
+        only_alive: bool,
     },
     Click {
         #[serde(default)]
@@ -301,6 +339,60 @@ pub trait SessionBackend {
     fn reattach(&mut self) -> Result<()>;
 }
 
+/// Shared snapshot cached across `plan_path` and `predict_move` calls.
+struct CachedSnapshot {
+    ts: Instant,
+    center: Vec3,
+    radius: f64,
+    exclude: Vec<String>,
+    collider_group: u8,
+    include_terrain: bool,
+    include_hulls: bool,
+    parts: Vec<PartSnapshot>,
+    terrain: Vec<TerrainVoxel>,
+    cg_table: Option<CollisionGroupTable>,
+    has_moving_parts: bool,
+    physics_world: Option<PhysicsWorld>,
+}
+
+impl CachedSnapshot {
+    #[allow(clippy::too_many_arguments)]
+    fn matches(
+        &self,
+        center: Vec3,
+        req_radius: f64,
+        exclude: &[String],
+        collider_group: u8,
+        include_terrain: bool,
+        include_hulls: bool,
+        max_age: Duration,
+        max_drift: f64,
+    ) -> bool {
+        self.ts.elapsed() <= max_age
+            && (center.x - self.center.x).hypot(center.z - self.center.z) <= max_drift
+            && self.radius >= req_radius
+            && self.exclude == exclude
+            && self.collider_group == collider_group
+            && self.include_terrain == include_terrain
+            && self.include_hulls == include_hulls
+    }
+
+    fn ensure_physics_world(&mut self) -> &PhysicsWorld {
+        if self.physics_world.is_none() {
+            let (obbs, water, _) = nav::expand_world(
+                &self.parts,
+                &self.terrain,
+                Some(self.collider_group),
+                self.cg_table.as_ref(),
+                0.0,
+            );
+            let pw = PhysicsWorld::build(obbs, &water, self.center, self.radius + 10.0);
+            self.physics_world = Some(pw);
+        }
+        self.physics_world.as_ref().expect("just initialized")
+    }
+}
+
 /// Live Roblox session keeping one handle, offsets table, and DXGI capturer open.
 pub struct LiveSession {
     pid_override: Option<u32>,
@@ -313,6 +405,8 @@ pub struct LiveSession {
     data_model: u64,
     capturer: Option<Capturer>,
     motion_tracker: MotionTracker,
+    cached_snapshot: Option<CachedSnapshot>,
+    last_player_hrp: Option<(Vec3, Instant)>,
 }
 
 impl LiveSession {
@@ -344,12 +438,17 @@ impl LiveSession {
             data_model,
             capturer: None,
             motion_tracker: MotionTracker::new(),
+            cached_snapshot: None,
+            last_player_hrp: None,
         })
     }
 
     fn ensure_window(&mut self) -> Result<WindowInfo> {
         if let Some(window) = &self.attachment.window {
-            return Ok(window.clone());
+            if let Some(fresh) = attach::refresh_window(window) {
+                self.attachment.window = Some(fresh.clone());
+                return Ok(fresh);
+            }
         }
         let refreshed = Attachment::attach(Some(self.attachment.pid))?;
         let window = refreshed
@@ -361,10 +460,14 @@ impl LiveSession {
     }
 
     fn maybe_focus(&mut self, bg: bool) -> Result<WindowInfo> {
-        let window = self.ensure_window()?;
+        let mut window = self.ensure_window()?;
         if !bg && self.focus && !attach::is_focused(&window) {
             attach::focus_window(&window)?;
             std::thread::sleep(Duration::from_millis(50));
+            if let Some(fresh) = attach::refresh_window(&window) {
+                self.attachment.window = Some(fresh.clone());
+                window = fresh;
+            }
         }
         Ok(window)
     }
@@ -449,7 +552,10 @@ impl LiveSession {
 impl SessionBackend for LiveSession {
     fn dispatch(&mut self, cmd: RequestCmd) -> Result<Value> {
         match cmd {
-            RequestCmd::Ping => Ok(self.info_json()),
+            RequestCmd::Ping => {
+                let _ = self.ensure_window();
+                Ok(self.info_json())
+            }
             RequestCmd::Reattach => {
                 self.reattach()?;
                 Ok(self.info_json())
@@ -687,6 +793,7 @@ impl SessionBackend for LiveSession {
                 mode,
                 cell_size,
                 radius,
+                bounds_pad,
                 exclude,
                 collider_group,
                 include_terrain,
@@ -695,6 +802,11 @@ impl SessionBackend for LiveSession {
                 player_name,
                 dynamic_window_ms,
                 predict_horizon_s,
+                allow_partial,
+                allow_double_jump,
+                water_level,
+                max_window,
+                blocked_points,
             } => {
                 let parsed_mode = match mode.as_deref() {
                     Some(m) => NavMode::parse_str(m)?,
@@ -703,11 +815,22 @@ impl SessionBackend for LiveSession {
                 let mut options = PlanOptions {
                     mode: parsed_mode,
                     cell_size: cell_size.unwrap_or(2.0),
+                    allow_partial,
+                    allow_double_jump,
+                    water_level,
+                    max_window,
+                    blocked_points: blocked_points
+                        .into_iter()
+                        .map(|[x, y, z]| Vec3 { x, y, z })
+                        .collect(),
                     debug_png,
                     ..Default::default()
                 };
                 if let Some(h) = predict_horizon_s {
                     options.predict_horizon_s = h;
+                }
+                if let Some(bp) = bounds_pad {
+                    options.bounds_pad = bp;
                 }
                 let req = LivePlanRequest {
                     start: start.map(|[x, y, z]| Vec3 { x, y, z }),
@@ -722,14 +845,526 @@ impl SessionBackend for LiveSession {
                     dynamic_window_ms,
                     options,
                 };
-                let result = nav::plan_live_tracked(
+                // Reuse fresh cached snapshot when compatible (zero extra RPM reads).
+                let pname = req.player_name.clone().or_else(|| {
+                    nav::resolve_local_player_name(&self.memory, &self.offsets, self.data_model)
+                });
+                let cpath = nav::resolve_character_path(
                     &self.memory,
                     &self.offsets,
                     self.data_model,
-                    &req,
-                    &mut self.motion_tracker,
-                )?;
+                    pname.as_deref(),
+                );
+                let resolved_start = match req.start {
+                    Some(s) => Some(s),
+                    None => cpath.as_deref().and_then(|cp| {
+                        match props::get(
+                            &self.memory,
+                            &self.offsets,
+                            self.data_model,
+                            &format!("{cp}.HumanoidRootPart"),
+                            "Position",
+                        ) {
+                            Ok(props::GetResult::Supported { value, .. }) => Some(Vec3 {
+                                x: value["x"].as_f64()?,
+                                y: value["y"].as_f64()?,
+                                z: value["z"].as_f64()?,
+                            }),
+                            _ => None,
+                        }
+                    }),
+                };
+                let resolved_goal = match (&req.goal, &req.target) {
+                    (Some(g), _) => Some(*g),
+                    (None, Some(t)) => match props::get(
+                        &self.memory,
+                        &self.offsets,
+                        self.data_model,
+                        t,
+                        "Position",
+                    ) {
+                        Ok(props::GetResult::Supported { value, .. }) => {
+                            match (
+                                value["x"].as_f64(),
+                                value["y"].as_f64(),
+                                value["z"].as_f64(),
+                            ) {
+                                (Some(x), Some(y), Some(z)) => Some(Vec3 { x, y, z }),
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    },
+                    (None, None) => None,
+                };
+
+                let result = if let (Some(st), Some(gl)) = (resolved_start, resolved_goal) {
+                    let cg = req
+                        .collider_group
+                        .or_else(|| {
+                            let cp = cpath.as_deref()?;
+                            match props::get(
+                                &self.memory,
+                                &self.offsets,
+                                self.data_model,
+                                &format!("{cp}.HumanoidRootPart"),
+                                "CollisionGroupId",
+                            ) {
+                                Ok(props::GetResult::Supported { value, .. }) => {
+                                    value.as_u64().map(|v| v as u8)
+                                }
+                                _ => None,
+                            }
+                        })
+                        .unwrap_or(0);
+                    let excl = req
+                        .exclude
+                        .clone()
+                        .unwrap_or_else(|| cpath.clone().into_iter().collect());
+                    let dist_h = (gl.x - st.x).hypot(gl.z - st.z);
+                    let within_window =
+                        dist_h <= req.options.max_window.unwrap_or(f64::INFINITY) * 0.75;
+                    let (center, scan_radius) = match req.options.max_window {
+                        Some(win) if dist_h > win * 0.75 => {
+                            let (wc, _, _) = nav::sliding_window_bounds(st, gl, win);
+                            (wc, win + 35.0)
+                        }
+                        _ => {
+                            let c = Vec3 {
+                                x: 0.5 * (st.x + gl.x),
+                                y: 0.5 * (st.y + gl.y),
+                                z: 0.5 * (st.z + gl.z),
+                            };
+                            let pad = req
+                                .options
+                                .bounds_pad
+                                .max((dist_h * 0.35).clamp(32.0, 120.0));
+                            let mut r = req.radius.max(0.5 * dist_h + pad + 20.0);
+                            if (gl.y - st.y).abs() > req.options.jump_height {
+                                r = r.max(280.0);
+                            }
+                            (c, r)
+                        }
+                    };
+
+                    // Static anchored geometry is cached longer (4s / 40 studs) than moving scenes.
+                    let cache_hit = req.dynamic_window_ms == 0
+                        && self.cached_snapshot.as_ref().is_some_and(|cs| {
+                            let (ttl, drift) = if cs.has_moving_parts {
+                                (Duration::from_millis(400), 20.0)
+                            } else {
+                                (Duration::from_millis(4000), 40.0)
+                            };
+                            cs.matches(
+                                center,
+                                scan_radius,
+                                &excl,
+                                cg,
+                                req.include_terrain,
+                                req.include_hulls,
+                                ttl,
+                                drift,
+                            )
+                        });
+                    if !cache_hit {
+                        let query = PartsQuery {
+                            root_path: None,
+                            center: Some(center),
+                            radius: Some(scan_radius),
+                            max_parts: world::DEFAULT_MAX_PARTS,
+                            exclude_prefixes: excl.clone(),
+                            only_collidable: true,
+                            collider_group: Some(cg),
+                            include_hulls: req.include_hulls,
+                        };
+                        let cg_table = world::read_collision_groups(
+                            &self.memory,
+                            &self.offsets,
+                            self.data_model,
+                        )
+                        .ok();
+                        let mut parts = world::collect_parts(
+                            &self.memory,
+                            &self.offsets,
+                            self.data_model,
+                            &query,
+                        )?;
+                        self.motion_tracker.update(&mut parts, Instant::now());
+                        if req.dynamic_window_ms > 0 && parts.iter().all(|p| p.velocity.is_none()) {
+                            std::thread::sleep(Duration::from_millis(
+                                req.dynamic_window_ms.min(500),
+                            ));
+                            parts = world::collect_parts(
+                                &self.memory,
+                                &self.offsets,
+                                self.data_model,
+                                &query,
+                            )?;
+                            self.motion_tracker.update(&mut parts, Instant::now());
+                        }
+                        let terrain = if req.include_terrain {
+                            world::collect_terrain_voxels(
+                                &self.memory,
+                                &self.offsets,
+                                self.data_model,
+                                &TerrainQuery {
+                                    center: Some(center),
+                                    radius: Some(scan_radius),
+                                    ..Default::default()
+                                },
+                            )
+                            .unwrap_or_default()
+                        } else {
+                            Vec::new()
+                        };
+                        let has_moving_parts = parts
+                            .iter()
+                            .any(|p| !p.anchored || world::part_speed(p) >= 0.5);
+                        self.cached_snapshot = Some(CachedSnapshot {
+                            ts: Instant::now(),
+                            center,
+                            radius: scan_radius,
+                            exclude: excl,
+                            collider_group: cg,
+                            include_terrain: req.include_terrain,
+                            include_hulls: req.include_hulls,
+                            parts,
+                            terrain,
+                            cg_table,
+                            has_moving_parts,
+                            physics_world: None,
+                        });
+                    }
+                    let cs = self.cached_snapshot.as_ref().expect("just populated");
+                    let mut plan = nav::plan_from_world(
+                        st,
+                        gl,
+                        &cs.parts,
+                        &cs.terrain,
+                        Some(cs.collider_group),
+                        cs.cg_table.as_ref(),
+                        &req.options,
+                    );
+                    if (!plan.found || plan.partial) && cs.radius < 275.0 && within_window {
+                        let wide_radius = 280.0_f64.max(scan_radius);
+                        let wide_excl = cs.exclude.clone();
+                        let wide_cg = cs.collider_group;
+                        let query = PartsQuery {
+                            root_path: None,
+                            center: Some(center),
+                            radius: Some(wide_radius),
+                            max_parts: world::DEFAULT_MAX_PARTS,
+                            exclude_prefixes: wide_excl.clone(),
+                            only_collidable: true,
+                            collider_group: Some(wide_cg),
+                            include_hulls: req.include_hulls,
+                        };
+                        let cg_table = world::read_collision_groups(
+                            &self.memory,
+                            &self.offsets,
+                            self.data_model,
+                        )
+                        .ok();
+                        let mut parts = world::collect_parts(
+                            &self.memory,
+                            &self.offsets,
+                            self.data_model,
+                            &query,
+                        )?;
+                        self.motion_tracker.update(&mut parts, Instant::now());
+                        let terrain = if req.include_terrain {
+                            world::collect_terrain_voxels(
+                                &self.memory,
+                                &self.offsets,
+                                self.data_model,
+                                &TerrainQuery {
+                                    center: Some(center),
+                                    radius: Some(wide_radius),
+                                    ..Default::default()
+                                },
+                            )
+                            .unwrap_or_default()
+                        } else {
+                            Vec::new()
+                        };
+                        let has_moving_parts = parts
+                            .iter()
+                            .any(|p| !p.anchored || world::part_speed(p) >= 0.5);
+                        self.cached_snapshot = Some(CachedSnapshot {
+                            ts: Instant::now(),
+                            center,
+                            radius: wide_radius,
+                            exclude: wide_excl,
+                            collider_group: wide_cg,
+                            include_terrain: req.include_terrain,
+                            include_hulls: req.include_hulls,
+                            parts,
+                            terrain,
+                            cg_table,
+                            has_moving_parts,
+                            physics_world: None,
+                        });
+                        let wide_cs = self.cached_snapshot.as_ref().expect("just populated");
+                        plan = nav::plan_from_world(
+                            st,
+                            gl,
+                            &wide_cs.parts,
+                            &wide_cs.terrain,
+                            Some(wide_cs.collider_group),
+                            wide_cs.cg_table.as_ref(),
+                            &req.options,
+                        );
+                    }
+                    plan
+                } else {
+                    nav::plan_live_tracked(
+                        &self.memory,
+                        &self.offsets,
+                        self.data_model,
+                        &req,
+                        &mut self.motion_tracker,
+                    )?
+                };
                 serde_json::to_value(result).map_err(|e| Error::Other(e.to_string()))
+            }
+            RequestCmd::PredictMove {
+                waypoint,
+                horizon_s,
+                walk_speed,
+                radius,
+                exclude,
+                player_name,
+                include_terrain,
+                include_hulls,
+            } => {
+                let pname = player_name.or_else(|| {
+                    nav::resolve_local_player_name(&self.memory, &self.offsets, self.data_model)
+                });
+                let cpath = nav::resolve_character_path(
+                    &self.memory,
+                    &self.offsets,
+                    self.data_model,
+                    pname.as_deref(),
+                )
+                .ok_or_else(|| Error::BadArguments {
+                    message: "could not resolve local character for predict_move".into(),
+                })?;
+
+                let hrp_path = format!("{cpath}.HumanoidRootPart");
+                let hrp_pos = match props::get(
+                    &self.memory,
+                    &self.offsets,
+                    self.data_model,
+                    &hrp_path,
+                    "Position",
+                )? {
+                    props::GetResult::Supported { value, .. } => Vec3 {
+                        x: value["x"].as_f64().unwrap_or(0.0),
+                        y: value["y"].as_f64().unwrap_or(0.0),
+                        z: value["z"].as_f64().unwrap_or(0.0),
+                    },
+                    _ => {
+                        return Err(Error::Other(format!("{hrp_path}.Position not supported")));
+                    }
+                };
+
+                let cam = project::read_camera(&self.memory, &self.offsets, self.data_model)?;
+                let scan_radius = radius.unwrap_or(55.0).max(24.0);
+                let now = Instant::now();
+                let live_vel = match self.last_player_hrp {
+                    Some((prev_pos, prev_t)) => {
+                        let dt = now.duration_since(prev_t).as_secs_f64();
+                        if (0.01..=0.5).contains(&dt) {
+                            let vx = (hrp_pos.x - prev_pos.x) / dt;
+                            let vy = (hrp_pos.y - prev_pos.y) / dt;
+                            let vz = (hrp_pos.z - prev_pos.z) / dt;
+                            let spd = (vx * vx + vy * vy + vz * vz).sqrt();
+                            if spd.is_finite() && spd <= 150.0 {
+                                Vec3 {
+                                    x: vx,
+                                    y: vy,
+                                    z: vz,
+                                }
+                            } else {
+                                Vec3 {
+                                    x: 0.0,
+                                    y: 0.0,
+                                    z: 0.0,
+                                }
+                            }
+                        } else {
+                            Vec3 {
+                                x: 0.0,
+                                y: 0.0,
+                                z: 0.0,
+                            }
+                        }
+                    }
+                    None => Vec3 {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                    },
+                };
+                self.last_player_hrp = Some((hrp_pos, now));
+
+                let cg = match props::get(
+                    &self.memory,
+                    &self.offsets,
+                    self.data_model,
+                    &hrp_path,
+                    "CollisionGroupId",
+                ) {
+                    Ok(props::GetResult::Supported { value, .. }) => {
+                        value.as_u64().map(|v| v as u8)
+                    }
+                    _ => None,
+                }
+                .unwrap_or(0);
+                let excl = exclude.unwrap_or_else(|| vec![cpath.clone()]);
+
+                // Share CachedSnapshot with plan_path; refresh after 400ms or > 20 studs drift.
+                let cache_hit = self.cached_snapshot.as_ref().is_some_and(|cs| {
+                    cs.matches(
+                        hrp_pos,
+                        scan_radius,
+                        &excl,
+                        cg,
+                        include_terrain,
+                        include_hulls,
+                        Duration::from_millis(400),
+                        20.0,
+                    )
+                });
+                if !cache_hit {
+                    let query = PartsQuery {
+                        root_path: None,
+                        center: Some(hrp_pos),
+                        radius: Some(scan_radius),
+                        max_parts: world::DEFAULT_MAX_PARTS,
+                        exclude_prefixes: excl.clone(),
+                        only_collidable: true,
+                        collider_group: Some(cg),
+                        include_hulls,
+                    };
+                    let mut parts =
+                        world::collect_parts(&self.memory, &self.offsets, self.data_model, &query)?;
+                    self.motion_tracker.update(&mut parts, Instant::now());
+                    let cg_table =
+                        world::read_collision_groups(&self.memory, &self.offsets, self.data_model)
+                            .ok();
+                    let terrain = if include_terrain {
+                        let tq = TerrainQuery {
+                            center: Some(hrp_pos),
+                            radius: Some(scan_radius),
+                            min_occupancy: 0.05,
+                            max_voxels: 16_000,
+                        };
+                        world::collect_terrain_voxels(
+                            &self.memory,
+                            &self.offsets,
+                            self.data_model,
+                            &tq,
+                        )
+                        .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                    let has_moving_parts = parts
+                        .iter()
+                        .any(|p| !p.anchored || world::part_speed(p) >= 0.5);
+                    self.cached_snapshot = Some(CachedSnapshot {
+                        ts: Instant::now(),
+                        center: hrp_pos,
+                        radius: scan_radius,
+                        exclude: excl,
+                        collider_group: cg,
+                        include_terrain,
+                        include_hulls,
+                        parts,
+                        terrain,
+                        cg_table,
+                        has_moving_parts,
+                        physics_world: None,
+                    });
+                }
+
+                let pw = self
+                    .cached_snapshot
+                    .as_mut()
+                    .expect("just populated")
+                    .ensure_physics_world();
+                let hum_path = format!("{cpath}.Humanoid");
+                let live_walk_speed = walk_speed
+                    .or_else(|| {
+                        match props::get(
+                            &self.memory,
+                            &self.offsets,
+                            self.data_model,
+                            &hum_path,
+                            "WalkSpeed",
+                        ) {
+                            Ok(props::GetResult::Supported { value, .. }) => value.as_f64(),
+                            _ => None,
+                        }
+                    })
+                    .filter(|v| v.is_finite() && *v > 1.0)
+                    .unwrap_or(16.0);
+                let live_jump_power = match props::get(
+                    &self.memory,
+                    &self.offsets,
+                    self.data_model,
+                    &hum_path,
+                    "JumpPower",
+                ) {
+                    Ok(props::GetResult::Supported { value, .. }) => value.as_f64(),
+                    _ => None,
+                }
+                .filter(|v| v.is_finite() && *v > 1.0)
+                .unwrap_or(50.0);
+                let foot_offset = match props::get(
+                    &self.memory,
+                    &self.offsets,
+                    self.data_model,
+                    &hum_path,
+                    "HipHeight",
+                ) {
+                    Ok(props::GetResult::Supported { value, .. }) => value.as_f64(),
+                    _ => None,
+                }
+                .filter(|v| v.is_finite() && *v >= 0.5)
+                .map(|h| (h + 1.0).clamp(1.5, 4.5))
+                .unwrap_or(3.0);
+                let cfg = CharacterPhysics {
+                    walk_speed: live_walk_speed,
+                    jump_power: live_jump_power,
+                    ..Default::default()
+                };
+                let sim = SimState::from_hrp_in_world(hrp_pos, live_vel, foot_offset, pw);
+                let wp = Vec3 {
+                    x: waypoint[0],
+                    y: waypoint[1],
+                    z: waypoint[2],
+                };
+                let decision = physics::choose_best_action(
+                    &sim,
+                    wp,
+                    cam.rotation,
+                    pw,
+                    &cfg,
+                    horizon_s.unwrap_or(0.6),
+                );
+                serde_json::to_value(decision).map_err(|e| Error::Other(e.to_string()))
+            }
+            RequestCmd::Humanoids { root, only_alive } => {
+                let list = world::collect_humanoids(
+                    &self.memory,
+                    &self.offsets,
+                    self.data_model,
+                    &root,
+                    only_alive,
+                )?;
+                serde_json::to_value(list).map_err(|e| Error::Other(e.to_string()))
             }
             RequestCmd::Click {
                 x,
@@ -987,6 +1622,9 @@ mod tests {
             r#"{"cmd":"terrain_voxels"}"#,
             r#"{"cmd":"plan_path","target":"Workspace.Fixtures.WedgePartFixture","mode":"auto"}"#,
             r#"{"cmd":"plan_path","start":[68,0,-72],"goal":[68,0,-58],"mode":"grid25d","cell_size":1.0,"include_terrain":false,"dynamic_window_ms":120,"predict_horizon_s":0.5}"#,
+            r#"{"cmd":"plan_path","goal":[100,0,0],"mode":"navmesh3d","allow_partial":true,"allow_double_jump":true,"water_level":0.0,"max_window":140.0,"blocked_points":[[10,0,0],[15,0,2]]}"#,
+            r#"{"cmd":"predict_move","waypoint":[10,20,30],"horizon_s":0.5}"#,
+            r#"{"cmd":"humanoids","root":"Workspace.Enemies","only_alive":true}"#,
             r#"{"cmd":"click","x":-1800,"y":500,"button":"left"}"#,
             r#"{"cmd":"click","project":"Workspace.Part"}"#,
             r#"{"cmd":"mouse_down"}"#,
