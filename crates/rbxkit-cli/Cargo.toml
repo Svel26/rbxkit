@@ -3,7 +3,7 @@ name = "rbxkit-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "rbx — external Roblox automation toolkit CLI"
+description = "rbx — external Roblox observation and research toolkit CLI"
 
 [[bin]]
 name = "rbx"

@@ -1,4 +1,4 @@
-//! `rbx` — external Roblox observation & automation toolkit CLI.
+//! `rbx` — external Roblox observation & research toolkit CLI.
 //!
 //! Exit codes (docs/DEVELOPMENT.md): `0` ok, `1` runtime, `2` attach,
 //! `3` offsets, `4` bad arguments (clap usage errors).
@@ -36,7 +36,7 @@ use rbxkit_core::watch::{self, WatchEvent, WatchOptions, WatchSpec};
 #[command(
     name = "rbx",
     version,
-    about = "External Roblox observation & automation toolkit (read-only, no injection)"
+    about = "External Roblox observation & research toolkit (read-only, no injection)"
 )]
 struct Cli {
     #[command(subcommand)]

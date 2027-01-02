@@ -3,7 +3,7 @@ name = "rbxkit-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "External (no-injection) Roblox client observation and automation primitives"
+description = "External (no-injection) Roblox client observation and research primitives"
 
 [dependencies]
 image.workspace = true

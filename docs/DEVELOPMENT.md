@@ -56,7 +56,7 @@ rbxkit/
 │   └── rbxkit-cli/         # `rbx` binary (clap subcommands)
 ├── offsets/                # <clientVersion>.json offset files (committed)
 ├── python/                 # zero-dependency Python client (`rbxkit.py`)
-└── scripts/                # example Python automation scripts
+└── scripts/                # example Python research and test scripts
 ```
 
 The workspace skeleton (Cargo.toml + empty crate stubs that compile) is

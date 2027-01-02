@@ -56,7 +56,7 @@ Dex for observation purposes.
 - Parent pointers; path-based lookup (`Workspace.A.B.C`).
 - `rbx watch`: snapshot diffing, NDJSON event stream, `--paths`/`--hz`.
 - `rbx offsets update` (fetch + diff + write).
-- Live test harness (`--features live`) + smoke test automation (§6 of
+- Live test harness (`--features live`) + automated smoke test (§6 of
   DEVELOPMENT.md).
 
 **Acceptance criteria:**
@@ -136,9 +136,9 @@ exists, memory-driven or CV-driven.
 
 ---
 
-## M3 — Automation engine (Python SDK + `rbx session`) ✅
+## M3 — Scripting engine (Python SDK + `rbx session`) ✅
 
-**Goal:** agents author automations as Python scripts over a persistent
+**Goal:** agents and researchers author Python scripts over a persistent
 low-latency `rbx session` bridge; no Rust changes or custom JSON DSL needed.
 
 **Scope:**
@@ -155,7 +155,7 @@ low-latency `rbx session` bridge; no Rust changes or custom JSON DSL needed.
 - [x] Persistent `rbx session` + `python/rbxkit.py` verified end-to-end
       against a live game with sub-ms in-session reads.
 - [x] Re-attach recovery implemented and unit-tested in `session.rs`.
-- [x] An agent can author and run a new automation in Python with no Rust
+- [x] An agent can author and run a new script in Python with no Rust
       changes.
 
 ---
@@ -231,7 +231,7 @@ read-only via OS-level input.
       water swim costs, debug PNG via `image`) exposed via `plan_path`
       session command and `rbx nav plan` CLI; `python/nav.py` delegates
       planning to Rust by default (`use_rust_planner=True`) as the
-      customizable steering/bot template layer.
+      customizable steering/navigation template layer.
 - [x] **Dynamic obstacles & moving platforms:** `MotionTracker` diffs
       part positions across snapshots (works for both physics-driven and
       CFrame-tweened anchored parts), sweeps moving obstacles forward over
@@ -256,7 +256,7 @@ tracked under **M5 Next steps** above.)*
 | Open Cloud API-key auth | DataStores, server restarts, universe config via `rbx api` |
 | MCP server wrapper | Only if cross-agent portability (Claude Desktop etc.) becomes a need; CLI-first stays the core |
 | Multi-client support | Multiple Roblox windows (needs async re-evaluation) |
-| Webhook/Discord notifications | Pattern from tsb-auto-fisher; nice for long farm runs |
+| Webhook/Discord notifications | Useful for long-running monitoring or test sessions |
 | Dashboard GUI | tkinter/egui preview panel; polish-only |
 
 ---
@@ -267,7 +267,7 @@ tracked under **M5 Next steps** above.)*
 |---|---|---|---|
 | Published offsets lag a client update | High (weekly client updates) | Blocks tree reads | `offsets update` + pattern-scanner recovery (M3 backlog) + clear `OffsetsNotFound` errors |
 | Hyperion starts flagging external reads | Low | Would force CV-only mode | VM_READ-only handle, no scans in hot paths; CV fallback already in design |
-| Property coverage insufficient for a target game | Medium | Automations need unsupported props | `supported: false` reporting makes gaps visible; decoders are demand-driven and cheap to add |
-| Input flakiness across games | Medium | Unreliable automations | Scancode SendInput as default; jitter; retry/verify patterns from tsb-auto-fisher |
-| ToS enforcement on botting accounts | Low–Medium | Alt-account risk | Documented; read-only posture minimizes signal |
+| Property coverage insufficient for a target game | Medium | Scripts need unsupported props | `supported: false` reporting makes gaps visible; decoders are demand-driven and cheap to add |
+| Input flakiness across games | Medium | Unreliable input tests | Scancode SendInput as default; jitter; retry/verify patterns |
+| ToS enforcement on third-party tool usage | Low–Medium | Account restriction / test-account risk | Documented; read-only posture minimizes memory footprint, though handles and input remain observable |
 | Scope creep toward "internal" features (writes, Lua) | Medium | Design drift | Non-goals in ARCHITECTURE.md §1 are explicit; revisit only with a concrete case |

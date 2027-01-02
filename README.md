@@ -1,6 +1,6 @@
 # rbxkit
 
-**External Roblox automation toolkit for humans and AI agents.**
+**External Roblox client inspection, telemetry, and research toolkit for humans and AI agents.**
 
 Observe any running Roblox game, reconstruct the instance tree (Dex-style)
 **without injection**, watch live game state, capture the screen, project both
@@ -53,7 +53,7 @@ cargo build --workspace --release
 # 5. Capture a screenshot (DXGI with BitBlt fallback)
 .\target\release\rbx.exe shot --out shot.png
 
-# 6. Run a Python automation script over persistent `rbx session`
+# 6. Run a Python research/test script over persistent `rbx session`
 python scripts/ui_watcher.py
 ```
 
@@ -92,7 +92,7 @@ rbx offsets update [--version VER] [--pid N] [--dry-run] [--offsets DIR]
 
 | Doc | Contents |
 |---|---|
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Layers, module design, memory layout details, crate choices, data schemas, stealth notes |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Layers, module design, memory layout details, crate choices, data schemas, detection & risk analysis |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Setup, build/test workflow, conventions, offset maintenance, debugging guide |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Milestones M0–M4, acceptance criteria, risks, backlog |
 | [AGENTS.md](AGENTS.md) | How AI agents should use the `rbx` CLI (workflows, scripting, troubleshooting) |
@@ -106,10 +106,11 @@ rbx offsets update [--version VER] [--pid N] [--dry-run] [--offsets DIR]
 
 ## Disclaimer
 
-Third-party automation technically violates Roblox's Terms of Use; accounts can be
-restricted. Use an alt account if you care. rbxkit is read-only by design, which is
-the stealthiest posture available (see the *Stealth* section of
-[ARCHITECTURE.md](docs/ARCHITECTURE.md)).
+Third-party client inspection and external input tools can violate Roblox's Terms
+of Use; accounts can be restricted or banned. Even read-only (`PROCESS_VM_READ`)
+handles and external processes are observable at the OS level, so use an alt or
+dedicated test account if you care. See the *Detection & Risk Analysis* section of
+[ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## License
 

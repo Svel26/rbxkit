@@ -24,7 +24,7 @@ deviation must update this file in the same change.
 
 ### Non-goals
 - **No memory writes.** Not in v1, not as an escape hatch. (Revisit only if a
-  concrete use case demands it and stealth analysis says it's safe.)
+  concrete use case demands it and risk analysis says it's appropriate.)
 - **No Lua execution.** We don't need an executor; we read state and act via
   input.
 - **No raw heap dumping as the primary mode.** "Memory mapping" means the
@@ -318,7 +318,7 @@ boundary. Everything above it is safe Rust over `Result`/`Option`.
   - universe/place metadata for README-style reports
 - Auth: none required in v1 (public endpoints). Open Cloud API-key support is
   backlog (needed for DataStores etc.).
-- Purely auxiliary — the automation path never depends on it.
+- Purely auxiliary — the core observation/input path never depends on it.
 
 ### 3.10 `session` + Python SDK (`python/rbxkit.py`)
 - Persistent stdio NDJSON bridge letting AI agents and humans write real Python
@@ -509,7 +509,7 @@ Response (one JSON object per line on stdout):
 
 ---
 
-## 6. Stealth analysis (Hyperion/Byfron posture)
+## 6. Detection & risk analysis (Hyperion/Byfron posture)
 
 What Hyperion/Byfron looks for (per public research): injected code/modules,
 hooked function pointers, modified memory pages, executors writing memory.
@@ -519,16 +519,21 @@ rbxkit's posture:
   a process handle opened with `PROCESS_VM_READ`.
 - **Targeted reads along known pointer chains** — no bulk `.text`/heap scans
   in hot paths (the optional M3 pattern scanner does scan `.text`, but only
-  on demand during offset recovery, not during gameplay).
-- **Input indistinguishability**: `SendInput` events carry the
-  `LLMHF_INJECTED` flag — detectable by low-level hooks, but this is the same
-  path a keyboard driver uses and Roblox's own anti-cheat does not act on it
-  in practice. Timing jitter on input actions further blurs periodicity.
+  on demand during offset recovery, not during normal inspection).
+- **Input footprint**: `SendInput` events carry the `LLMHF_INJECTED` flag —
+  detectable by low-level hooks, though Roblox's anti-cheat has historically
+  focused on memory/injection integrity rather than acting on that flag alone.
+  Timing jitter on input actions can vary periodicity.
 - **Known residual risks** (documented, accepted):
-  - Server-side anti-cheat can still infer botting from behavior.
-  - Roblox ToS technically disallows third-party input; alt-account advice.
-  - A future client could add handle-scanning; nothing we can do beyond
-    keeping the handle minimal (VM_READ only).
+  - Reading memory is **not invisible**: `OpenProcess(PROCESS_VM_READ)` leaves
+    an observable kernel handle and `rbx` runs as an external user-mode process.
+  - Server-side anti-cheat can still infer non-human or scripted input from
+    behavior.
+  - Roblox ToS technically disallows third-party memory inspection and synthetic
+    input; accounts can be restricted, so use a dedicated test/alt account.
+  - A future client update could actively flag `PROCESS_VM_READ` handles or
+    add kernel-level checks; keeping the handle minimal (`VM_READ` only) does
+    not prevent handle enumeration.
 
 ---
 
@@ -558,7 +563,7 @@ rbxkit's posture:
 - `offsets.imtheo.lol` and `rbxoffsets.com` — published per-client offsets.
 - `LostZenom/Rust-Roblox-Pattern-Scanner`, NOPDump, RbxDumperV2 — offset
   re-derivation references.
-- `SonicKinder/tsb-auto-fisher` — no-injection CV bot reference: dual input
+- `SonicKinder/tsb-auto-fisher` — no-injection CV input/capture reference: dual input
   backends (SendInput / PostMessage), detection robustness patterns, retry
   logic.
 - `twistedfall/opencv-rust`, `dxgi-capture-rs`, `windows` crate — Rust

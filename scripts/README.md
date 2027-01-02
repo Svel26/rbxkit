@@ -1,6 +1,6 @@
 # scripts/
 
-Python automation scripts built on top of [`python/rbxkit.py`](../python/rbxkit.py)
+Python research and test scripts built on top of [`python/rbxkit.py`](../python/rbxkit.py)
 and the persistent `rbx session` NDJSON bridge (zero external Python dependencies).
 
 ## Running
@@ -28,10 +28,10 @@ python scripts/nav_harness_tour.py --stages csg,terrain --debug-dir debug_nav
 python scripts/nav_harness_tour.py --turn-camera
 ```
 
-## Custom / personal scripts
+## Custom / local scripts
 
-Game-specific or personal bots belong under `scripts/custom/` (which is
-gitignored so local experiments and game-targeted scripts stay untracked):
+Place-specific or local experiment scripts belong under `scripts/custom/` (which is
+gitignored so local experiments and test scripts stay untracked):
 
 ```
 scripts/custom/<game_name>/...

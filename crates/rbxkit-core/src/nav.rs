@@ -5,7 +5,7 @@
 //! climbing) and A* pathfinding (`GridMap25D`, `SurfaceGraph3D`) into
 //! `rbxkit-core` so planning runs in a few milliseconds without serializing
 //! thousands of parts/voxels over JSON. Python (`python/nav.py`) stays the
-//! customizable steering and bot-logic layer on top.
+//! customizable steering and high-level navigation layer on top.
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet};
